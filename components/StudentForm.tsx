@@ -16,10 +16,25 @@ interface StudentFormProps {
 // Hàm chuẩn hoá ngày an toàn để tránh nhảy ngày do múi giờ
 const cleanDateStr = (val: any): string => {
   if (!val) return '';
+  const str = String(val).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
+  const dmyMatch = str.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (dmyMatch) {
+    return `${dmyMatch[3]}-${dmyMatch[2].padStart(2, '0')}-${dmyMatch[1].padStart(2, '0')}`;
+  }
   const dateObj = new Date(val);
-  if (isNaN(dateObj.getTime())) return String(val).split(/[T ]/)[0];
+  if (isNaN(dateObj.getTime())) return str.split(/[T ]/)[0];
   // toLocaleDateString('en-CA') luôn trả về YYYY-MM-DD dựa trên giờ địa phương
   return dateObj.toLocaleDateString('en-CA');
+};
+
+const formatDateVN = (dateStr: string): string => {
+  if (!dateStr) return '';
+  const parts = dateStr.split('-');
+  if (parts.length === 3) {
+    return `${parts[2]}/${parts[1]}/${parts[0]}`;
+  }
+  return dateStr;
 };
 
 const StudentForm: React.FC<StudentFormProps> = ({ 
@@ -47,6 +62,14 @@ const StudentForm: React.FC<StudentFormProps> = ({
   const [isDroppedOut, setIsDroppedOut] = useState(false);
   const [isCustomGroup, setIsCustomGroup] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [scheduleNotice, setScheduleNotice] = useState<{ text: string; type: 'success' | 'info' | 'error' } | null>(null);
+
+  const showScheduleNotice = (text: string, type: 'success' | 'info' | 'error' = 'success') => {
+    setScheduleNotice({ text, type });
+    setTimeout(() => {
+      setScheduleNotice(prev => (prev?.text === text ? null : prev));
+    }, 5000);
+  };
 
   useEffect(() => {
     if (initialData) {
@@ -180,23 +203,107 @@ const StudentForm: React.FC<StudentFormProps> = ({
     }
 
     const cleanStart = cleanDateStr(startDate);
-    const teacherDates = (teacherSched['NGÀY DẠY TRONG THÁNG'] || '').split(' ').filter(d => d).map(d => cleanDateStr(d));
+    const teacherDates = (teacherSched['NGÀY DẠY TRONG THÁNG'] || '')
+      .split(/\s+/)
+      .filter(Boolean)
+      .map(d => cleanDateStr(d))
+      .filter(Boolean);
     const validDates = teacherDates.filter(d => d >= cleanStart);
+    const skippedCount = teacherDates.length - validDates.length;
 
     if (validDates.length === 0) {
       alert(`Lịch dạy "${schedKey}" không có buổi nào kể từ ngày bắt đầu (${cleanStart}) của học sinh!`);
       return;
     }
 
-    const currentSchedule = (formData['LỊCH HỌC'] || '').split(' ').filter(d => d).map(d => cleanDateStr(d));
+    const currentSchedule = (formData['LỊCH HỌC'] || '')
+      .split(/\s+/)
+      .filter(Boolean)
+      .map(d => cleanDateStr(d))
+      .filter(Boolean);
     const combined = Array.from(new Set([...currentSchedule, ...validDates])).sort();
 
     setFormData(prev => ({ ...prev, 'LỊCH HỌC': combined.join(' ') }));
-    alert(`Đã chèn thành công ${validDates.length} buổi dạy từ lịch "${schedKey}" vào lịch học của học sinh!`);
+    const skippedNote = skippedCount > 0 ? ` (đã bỏ qua ${skippedCount} ngày trước ngày bắt đầu ${formatDateVN(cleanStart)})` : '';
+    showScheduleNotice(`✓ Đã chèn ${validDates.length} buổi dạy từ lịch "${schedKey}"${skippedNote}.`, 'success');
+  };
+
+  // Chèn lịch giáo viên chọn bắt đầu từ hôm nay (và không trước ngày bắt đầu học của HS)
+  const handleInsertTeacherScheduleFromToday = () => {
+    const schedKey = selectedTeacherSchedule || formData['KHỐI'];
+
+    if (!schedKey) {
+      showScheduleNotice('Vui lòng chọn một lịch dạy của giáo viên trong danh sách để chèn!', 'error');
+      return;
+    }
+
+    const teacherSched = teacherSchedules.find(s => 
+      String(s['TÊN NHÓM'] || s['KHỐI']) === String(schedKey) ||
+      String(s['KHỐI']) === String(schedKey) ||
+      String(s['TÊN NHÓM']) === String(schedKey)
+    );
+    
+    if (!teacherSched) {
+      showScheduleNotice(`Không tìm thấy lịch dạy "${schedKey}" trong hệ thống!`, 'error');
+      return;
+    }
+
+    const today = cleanDateStr(new Date());
+    const cleanStart = cleanDateStr(formData['NGÀY BẮT ĐẦU']);
+    // Bắt đầu từ hôm nay, đồng thời không chèn ngày trước ngày HS bắt đầu học
+    const minDate = cleanStart && cleanStart > today ? cleanStart : today;
+
+    const teacherDates = (teacherSched['NGÀY DẠY TRONG THÁNG'] || '')
+      .split(/\s+/)
+      .filter(Boolean)
+      .map(d => cleanDateStr(d))
+      .filter(Boolean);
+    const validDates = teacherDates.filter(d => d >= minDate);
+
+    if (validDates.length === 0) {
+      showScheduleNotice(`Lịch dạy "${schedKey}" không có buổi nào từ ngày ${formatDateVN(minDate)} trở đi!`, 'info');
+      return;
+    }
+
+    const currentSchedule = (formData['LỊCH HỌC'] || '')
+      .split(/\s+/)
+      .filter(Boolean)
+      .map(d => cleanDateStr(d))
+      .filter(Boolean);
+    const combined = Array.from(new Set([...currentSchedule, ...validDates])).sort();
+
+    setFormData(prev => ({ ...prev, 'LỊCH HỌC': combined.join(' ') }));
+    const startNote = cleanStart && cleanStart > today ? ` (theo ngày bắt đầu ${formatDateVN(cleanStart)})` : ` (${formatDateVN(today)})`;
+    showScheduleNotice(`✓ Đã chèn ${validDates.length} buổi từ hôm nay${startNote} của lịch "${schedKey}".`, 'success');
+  };
+
+  // Xóa hết lịch học của học sinh từ hôm nay đến hết tương lai (giữ lại các buổi trước hôm nay)
+  const handleClearScheduleFromToday = () => {
+    const today = cleanDateStr(new Date());
+    const currentSchedule = (formData['LỊCH HỌC'] || '')
+      .split(/\s+/)
+      .filter(Boolean)
+      .map(d => cleanDateStr(d))
+      .filter(Boolean);
+
+    const remainingDates = currentSchedule.filter(d => d < today);
+    const removedCount = currentSchedule.length - remainingDates.length;
+
+    if (removedCount === 0) {
+      showScheduleNotice(`Không có buổi học nào từ hôm nay (${formatDateVN(today)}) trở đi để xóa.`, 'info');
+      return;
+    }
+
+    setFormData(prev => ({ ...prev, 'LỊCH HỌC': remainingDates.join(' ') }));
+    showScheduleNotice(
+      `✓ Đã xóa ${removedCount} buổi học từ hôm nay (${formatDateVN(today)}) về sau (giữ lại ${remainingDates.length} buổi trước đó).`,
+      'success'
+    );
   };
 
   const handleClearSchedule = () => {
     setFormData(prev => ({ ...prev, 'LỊCH HỌC': '' }));
+    showScheduleNotice('Đã xóa toàn bộ lịch học dự kiến.', 'info');
   };
 
   const daysInMonth = (year: number, month: number) => new Date(year, month + 1, 0).getDate();
@@ -580,19 +687,75 @@ const StudentForm: React.FC<StudentFormProps> = ({
                   </div>
                 </div>
 
+                {/* Dòng 2 nút thao tác từ hôm nay */}
+                <div className="grid grid-cols-2 gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    id="btn-clear-schedule-from-today"
+                    onClick={handleClearScheduleFromToday}
+                    className="w-full py-2.5 px-3 bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 rounded-xl text-xs font-black uppercase tracking-wide transition-all flex items-center justify-center gap-1.5 shadow-2xs active:scale-95 cursor-pointer"
+                    title={`Xóa hết lịch học của học sinh từ hôm nay (${formatDateVN(todayStr)}) đến hết tương lai`}
+                  >
+                    <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                    </svg>
+                    <span>Xóa từ hôm nay</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    id="btn-insert-schedule-from-today"
+                    onClick={handleInsertTeacherScheduleFromToday}
+                    disabled={!selectedTeacherSchedule && !formData['KHỐI']}
+                    className={`w-full py-2.5 px-3 rounded-xl text-xs font-black uppercase tracking-wide transition-all flex items-center justify-center gap-1.5 shadow-sm active:scale-95 ${
+                      (selectedTeacherSchedule || formData['KHỐI'])
+                        ? 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
+                        : 'bg-gray-200 text-gray-400 cursor-not-allowed'
+                    }`}
+                    title={`Chèn lịch giáo viên chọn bắt đầu từ hôm nay (${formatDateVN(todayStr)})`}
+                  >
+                    <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M12 4v16m8-8H4" />
+                    </svg>
+                    <span>Chèn từ hôm nay</span>
+                  </button>
+                </div>
+
+                {scheduleNotice && (
+                  <div
+                    className={`px-3 py-2 rounded-xl text-[11px] font-bold border ${
+                      scheduleNotice.type === 'error'
+                        ? 'bg-rose-50 text-rose-700 border-rose-200'
+                        : scheduleNotice.type === 'info'
+                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                        : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                    }`}
+                  >
+                    {scheduleNotice.text}
+                  </div>
+                )}
+
                 {selectedTeacherSchedule && (() => {
                   const target = teacherSchedules.find(s => 
                     String(s['TÊN NHÓM'] || s['KHỐI']) === String(selectedTeacherSchedule) ||
                     String(s['KHỐI']) === String(selectedTeacherSchedule)
                   );
                   if (!target) return null;
-                  const allDates = (target['NGÀY DẠY TRONG THÁNG'] || '').split(' ').filter(d => d);
-                  const validCount = formData['NGÀY BẮT ĐẦU'] 
-                    ? allDates.filter(d => cleanDateStr(d) >= cleanDateStr(formData['NGÀY BẮT ĐẦU'])).length
+                  const allDates = (target['NGÀY DẠY TRONG THÁNG'] || '')
+                    .split(/\s+/)
+                    .filter(Boolean)
+                    .map(d => cleanDateStr(d))
+                    .filter(Boolean);
+                  const cleanStart = cleanDateStr(formData['NGÀY BẮT ĐẦU']);
+                  const validFromStartCount = cleanStart
+                    ? allDates.filter(d => d >= cleanStart).length
                     : allDates.length;
+                  const minTodayDate = cleanStart && cleanStart > todayStr ? cleanStart : todayStr;
+                  const validFromTodayCount = allDates.filter(d => d >= minTodayDate).length;
                   return (
                     <p className="text-[11px] text-indigo-700 font-semibold">
-                      💡 Lịch "{selectedTeacherSchedule}" có {allDates.length} buổi dự kiến {formData['NGÀY BẮT ĐẦU'] ? `(trong đó có ${validCount} buổi kể từ ngày bắt đầu ${formData['NGÀY BẮT ĐẦU']})` : ''}.
+                      💡 Lịch "{selectedTeacherSchedule}" có {allDates.length} buổi dự kiến
+                      {cleanStart ? ` (${validFromStartCount} buổi từ ngày BĐ • ${validFromTodayCount} buổi từ hôm nay)` : ` (${validFromTodayCount} buổi từ hôm nay)`}.
                     </p>
                   );
                 })()}

@@ -42,9 +42,8 @@ export const sortFeeTags = (tags: string[]): string[] => {
   });
 };
 
-// Kiểm tra xem học sinh đã đóng tháng/năm cụ thể hay chưa
-export const checkStudentPaidMonth = (student: Student, month: number, year: number): boolean => {
-  const fees = (student['ĐÓNG HỌC PHÍ'] || '').split(' ').filter(Boolean);
+// Kiểm tra danh sách thẻ học phí có chứa tháng/năm cụ thể hay chưa
+const checkFeesIncludeMonth = (fees: string[], month: number, year: number): boolean => {
   const tagWithYear = `T${month}/${year}`;
   const tagWithoutYear = `T${month}`;
   
@@ -53,6 +52,12 @@ export const checkStudentPaidMonth = (student: Student, month: number, year: num
   if (fees.includes(tagWithYear)) return true;
   if (year === currentYear && fees.includes(tagWithoutYear)) return true;
   return false;
+};
+
+// Kiểm tra xem học sinh đã đóng tháng/năm cụ thể hay chưa
+export const checkStudentPaidMonth = (student: Student, month: number, year: number): boolean => {
+  const fees = (student['ĐÓNG HỌC PHÍ'] || '').split(/\s+/).filter(Boolean);
+  return checkFeesIncludeMonth(fees, month, year);
 };
 
 const TuitionManagement: React.FC<TuitionManagementProps> = ({ students, onRefresh }) => {
@@ -85,8 +90,10 @@ const TuitionManagement: React.FC<TuitionManagementProps> = ({ students, onRefre
     sampleNames: string[];
   } | null>(null);
 
-  // Modal chỉnh sửa chi tiết tháng đóng phí cho 1 học sinh
+  // Modal chỉnh sửa chi tiết tháng đóng phí cho 1 học sinh (chỉ lưu khi bấm HOÀN TẤT)
   const [editingStudent, setEditingStudent] = useState<Student | null>(null);
+  const [editingDraftFees, setEditingDraftFees] = useState<string[]>([]);
+  const [isSavingEditingModal, setIsSavingEditingModal] = useState<boolean>(false);
 
   const showToast = (text: string, type: 'success' | 'error' | 'info' = 'success') => {
     setToastMessage({ text, type });
@@ -389,6 +396,72 @@ const TuitionManagement: React.FC<TuitionManagementProps> = ({ students, onRefre
       showToast('Lỗi cập nhật: ' + error.message, 'error');
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  // Mở modal xem & sửa tất cả các tháng của 1 học sinh (khởi tạo bản nháp cục bộ)
+  const openEditStudentModal = (student: Student) => {
+    setEditingStudent(student);
+    setEditingDraftFees((student['ĐÓNG HỌC PHÍ'] || '').split(/\s+/).filter(Boolean));
+  };
+
+  // Đóng modal chỉnh sửa mà không lưu thay đổi nháp
+  const closeEditStudentModal = () => {
+    if (isSavingEditingModal) return;
+    setEditingStudent(null);
+    setEditingDraftFees([]);
+  };
+
+  // Chọn / bỏ chọn tạm thời 1 tháng trong modal (chưa tự động lưu)
+  const toggleDraftStudentMonth = (month: number, year: number) => {
+    if (isSavingEditingModal) return;
+    setEditingDraftFees(prev => {
+      const isCurrentlyDraftPaid = checkFeesIncludeMonth(prev, month, year);
+      const tagWithYear = `T${month}/${year}`;
+      const tagWithoutYear = `T${month}`;
+      if (isCurrentlyDraftPaid) {
+        return prev.filter(t => t !== tagWithYear && t !== tagWithoutYear);
+      }
+      return Array.from(new Set([...prev, tagWithYear]));
+    });
+  };
+
+  // Lưu thay đổi của modal khi giáo viên bấm HOÀN TẤT
+  const handleSaveEditingStudentModal = async () => {
+    if (!editingStudent || isSavingEditingModal) return;
+
+    const originalFees = sortFeeTags((editingStudent['ĐÓNG HỌC PHÍ'] || '').split(/\s+/).filter(Boolean)).join(' ');
+    const newFeeString = sortFeeTags(editingDraftFees).join(' ');
+
+    // Không có thay đổi nào thì chỉ đóng modal
+    if (newFeeString === originalFees) {
+      setEditingStudent(null);
+      setEditingDraftFees([]);
+      return;
+    }
+
+    if (!editingStudent.rowIndex) {
+      showToast('Không tìm thấy vị trí dòng dữ liệu của học sinh!', 'error');
+      return;
+    }
+
+    setIsSavingEditingModal(true);
+    try {
+      const updatedData: Partial<Student> = {
+        ...editingStudent,
+        'NGÀY BẮT ĐẦU': cleanDateStr(editingStudent['NGÀY BẮT ĐẦU']),
+        'ĐÓNG HỌC PHÍ': newFeeString
+      };
+
+      await apiService.saveStudent('updateData', updatedData, editingStudent.rowIndex);
+      await onRefresh();
+      showToast(`✓ Đã lưu cập nhật học phí cho em ${editingStudent['HỌ TÊN HS']}!`, 'success');
+      setEditingStudent(null);
+      setEditingDraftFees([]);
+    } catch (error: any) {
+      showToast('Lỗi khi lưu học phí: ' + (error?.message || 'Không thể kết nối máy chủ'), 'error');
+    } finally {
+      setIsSavingEditingModal(false);
     }
   };
 
@@ -1034,8 +1107,8 @@ const TuitionManagement: React.FC<TuitionManagementProps> = ({ students, onRefre
 
                         <button
                           type="button"
-                          onClick={() => setEditingStudent(student)}
-                          className="p-1.5 hover:bg-blue-50 text-blue-700 rounded-lg transition-all"
+                          onClick={() => openEditStudentModal(student)}
+                          className="p-1.5 hover:bg-blue-50 text-blue-700 rounded-lg transition-all cursor-pointer"
                           title="Xem & sửa tất cả các tháng của học sinh này"
                         >
                           <Calendar className="w-4 h-4" />
@@ -1135,77 +1208,128 @@ const TuitionManagement: React.FC<TuitionManagementProps> = ({ students, onRefre
       )}
 
       {/* Modal xem & sửa chi tiết tháng đóng phí cho 1 học sinh */}
-      {editingStudent && (
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-xs z-[150] flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl p-6 sm:p-8 max-w-md w-full shadow-2xl border border-gray-100 animate-slideUp">
-            <div className="flex justify-between items-start mb-4">
-              <div>
-                <h3 className="text-base font-black text-blue-950 uppercase">
-                  Học phí: {editingStudent['HỌ TÊN HS']}
-                </h3>
-                <p className="text-xs font-bold text-gray-500">
-                  {String(editingStudent['KHỐI']).startsWith('Nhóm') ? editingStudent['KHỐI'] : `Nhóm ${editingStudent['KHỐI']}`} - Lớp {editingStudent['TÊN LỚP']}
-                </p>
-              </div>
-              <button 
-                onClick={() => setEditingStudent(null)}
-                className="p-1.5 text-gray-400 hover:text-gray-600 rounded-full"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+      {editingStudent && (() => {
+        const originalFeesList = (editingStudent['ĐÓNG HỌC PHÍ'] || '').split(/\s+/).filter(Boolean);
+        const originalFeeStr = sortFeeTags(originalFeesList).join(' ');
+        const draftFeeStr = sortFeeTags(editingDraftFees).join(' ');
+        const hasPendingChanges = draftFeeStr !== originalFeeStr;
 
-            <div className="mb-4">
-              <label className="text-xs font-black text-gray-700 uppercase tracking-wider block mb-2">
-                Các tháng trong năm {selectedYear}
-              </label>
-              <div className="grid grid-cols-3 gap-2">
-                {[...Array(12)].map((_, i) => {
-                  const m = i + 1;
-                  const isPaid = checkStudentPaidMonth(editingStudent, m, selectedYear);
-                  return (
-                    <button
-                      key={m}
-                      type="button"
-                      onClick={async () => {
-                        await toggleSingleStudentMonth(editingStudent, m, selectedYear);
-                        // Cập nhật state cục bộ cho modal
-                        const currentFees = (editingStudent['ĐÓNG HỌC PHÍ'] || '').split(' ').filter(Boolean);
-                        const tag = `T${m}/${selectedYear}`;
-                        const tagOld = `T${m}`;
-                        let newFees: string[];
-                        if (isPaid) {
-                          newFees = currentFees.filter(t => t !== tag && t !== tagOld);
-                        } else {
-                          newFees = Array.from(new Set([...currentFees, tag]));
+        return (
+          <div className="fixed inset-0 bg-black/50 backdrop-blur-xs z-[150] flex items-center justify-center p-4">
+            <div className="bg-white rounded-3xl p-6 sm:p-8 max-w-md w-full shadow-2xl border border-gray-100 animate-slideUp">
+              <div className="flex justify-between items-start mb-4">
+                <div>
+                  <h3 className="text-base font-black text-blue-950 uppercase">
+                    Học phí: {editingStudent['HỌ TÊN HS']}
+                  </h3>
+                  <p className="text-xs font-bold text-gray-500">
+                    {String(editingStudent['KHỐI']).startsWith('Nhóm') ? editingStudent['KHỐI'] : `Nhóm ${editingStudent['KHỐI']}`} - Lớp {editingStudent['TÊN LỚP']}
+                  </p>
+                </div>
+                <button 
+                  type="button"
+                  disabled={isSavingEditingModal}
+                  onClick={closeEditStudentModal}
+                  className="p-1.5 text-gray-400 hover:text-gray-600 rounded-full cursor-pointer disabled:opacity-50"
+                  title="Đóng mà không lưu"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="mb-4">
+                <label className="text-xs font-black text-gray-700 uppercase tracking-wider block mb-2">
+                  Các tháng trong năm {selectedYear}
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {[...Array(12)].map((_, i) => {
+                    const m = i + 1;
+                    const wasOriginallyPaid = checkFeesIncludeMonth(originalFeesList, m, selectedYear);
+                    const isDraftPaid = checkFeesIncludeMonth(editingDraftFees, m, selectedYear);
+
+                    const isNewlySelected = !wasOriginallyPaid && isDraftPaid;
+                    const isPendingUncheck = wasOriginallyPaid && !isDraftPaid;
+                    const isSavedPaid = wasOriginallyPaid && isDraftPaid;
+
+                    let buttonStyle = 'bg-slate-50 text-gray-500 border-slate-200 hover:border-emerald-300';
+                    if (isSavedPaid) {
+                      buttonStyle = 'bg-emerald-600 text-white border-emerald-700 shadow-xs hover:bg-emerald-700';
+                    } else if (isNewlySelected) {
+                      // Tô màu nhạt khi giáo viên mới chọn và chưa bấm Hoàn tất
+                      buttonStyle = 'bg-emerald-100 text-emerald-800 border-emerald-300 hover:bg-emerald-200/80';
+                    } else if (isPendingUncheck) {
+                      // Tô màu nhạt khi giáo viên bỏ chọn tháng đã lưu trước đó và chưa bấm Hoàn tất
+                      buttonStyle = 'bg-rose-50 text-rose-600 border-rose-200 line-through hover:bg-rose-100/80';
+                    }
+
+                    return (
+                      <button
+                        key={m}
+                        type="button"
+                        disabled={isSavingEditingModal}
+                        onClick={() => toggleDraftStudentMonth(m, selectedYear)}
+                        className={`py-2 px-1 rounded-xl text-xs font-black transition-all border-2 cursor-pointer disabled:opacity-60 ${buttonStyle}`}
+                        title={
+                          isNewlySelected
+                            ? 'Đã chọn (chưa lưu) — bấm Hoàn tất để lưu'
+                            : isPendingUncheck
+                            ? 'Đang bỏ chọn (chưa lưu) — bấm Hoàn tất để xác nhận hủy'
+                            : isSavedPaid
+                            ? 'Đã đóng và đã lưu'
+                            : 'Bấm để chọn tháng này'
                         }
-                        setEditingStudent(prev => prev ? ({ ...prev, 'ĐÓNG HỌC PHÍ': sortFeeTags(newFees).join(' ') }) : null);
-                      }}
-                      className={`py-2 px-1 rounded-xl text-xs font-black transition-all border-2 ${
-                        isPaid
-                          ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs'
-                          : 'bg-slate-50 text-gray-500 border-slate-200 hover:border-emerald-300'
-                      }`}
-                    >
-                      Tháng {m} {isPaid ? '✓' : ''}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+                      >
+                        Tháng {m} {isDraftPaid ? '✓' : ''}
+                      </button>
+                    );
+                  })}
+                </div>
 
-            <div className="pt-4 border-t border-gray-100 flex justify-end">
-              <button
-                type="button"
-                onClick={() => setEditingStudent(null)}
-                className="w-full py-2.5 bg-blue-700 hover:bg-blue-800 text-white rounded-xl text-xs font-black transition-all"
-              >
-                HOÀN TẤT
-              </button>
+                {hasPendingChanges && (
+                  <div className="mt-3 px-3 py-2 bg-amber-50 border border-amber-200 rounded-xl flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-amber-800">
+                    <div className="flex items-center gap-2">
+                      <span className="inline-block w-2.5 h-2.5 rounded-sm bg-emerald-200 border border-emerald-400"></span>
+                      <span>Chưa lưu thay đổi — bấm <strong>HOÀN TẤT</strong> để lưu</span>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="pt-4 border-t border-gray-100 flex items-center gap-2.5">
+                {hasPendingChanges && (
+                  <button
+                    type="button"
+                    disabled={isSavingEditingModal}
+                    onClick={closeEditStudentModal}
+                    className="px-4 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl text-xs font-black transition-all cursor-pointer disabled:opacity-50"
+                  >
+                    HỦY
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={isSavingEditingModal}
+                  onClick={handleSaveEditingStudentModal}
+                  className={`flex-1 py-2.5 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-2 cursor-pointer ${
+                    isSavingEditingModal
+                      ? 'bg-blue-400 text-white cursor-not-allowed'
+                      : 'bg-blue-700 hover:bg-blue-800 text-white active:scale-[0.99]'
+                  }`}
+                >
+                  {isSavingEditingModal ? (
+                    <>
+                      <RotateCw className="w-3.5 h-3.5 animate-spin" />
+                      <span>ĐANG LƯU...</span>
+                    </>
+                  ) : (
+                    <span>HOÀN TẤT</span>
+                  )}
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 };

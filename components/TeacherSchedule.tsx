@@ -10,8 +10,14 @@ interface TeacherScheduleProps {
 
 const cleanDateStr = (val: any): string => {
   if (!val) return '';
+  const str = String(val).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
+  const dmyMatch = str.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (dmyMatch) {
+    return `${dmyMatch[3]}-${dmyMatch[2].padStart(2, '0')}-${dmyMatch[1].padStart(2, '0')}`;
+  }
   const dateObj = new Date(val);
-  if (isNaN(dateObj.getTime())) return String(val).split(/[T ]/)[0];
+  if (isNaN(dateObj.getTime())) return str.split(/[T ]/)[0];
   return dateObj.toLocaleDateString('en-CA');
 };
 
@@ -23,6 +29,61 @@ const formatDateVN = (dateStr: string): string => {
   }
   return dateStr;
 };
+
+// Thứ tự thứ trong tuần theo chuẩn Việt Nam: T2 -> T7 -> CN
+const WEEKDAY_ORDER = [1, 2, 3, 4, 5, 6, 0];
+const WEEKDAY_SHORT_LABELS: Record<number, string> = {
+  0: 'CN',
+  1: 'T2',
+  2: 'T3',
+  3: 'T4',
+  4: 'T5',
+  5: 'T6',
+  6: 'T7',
+};
+
+const getWeekdayFromDateStr = (val: string): number | null => {
+  if (!val) return null;
+  const trimmed = String(val).trim();
+  let y: number, m: number, d: number;
+  const ymdMatch = trimmed.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (ymdMatch) {
+    y = Number(ymdMatch[1]);
+    m = Number(ymdMatch[2]);
+    d = Number(ymdMatch[3]);
+  } else {
+    const cleaned = cleanDateStr(trimmed);
+    const parts = cleaned.split('-').map(Number);
+    if (parts.length !== 3 || parts.some(isNaN)) return null;
+    [y, m, d] = parts;
+  }
+  const dateObj = new Date(y, m - 1, d);
+  if (isNaN(dateObj.getTime())) return null;
+  return dateObj.getDay();
+};
+
+const extractWeekdaysFromDates = (dates: string[]): number[] => {
+  const set = new Set<number>();
+  dates.forEach(d => {
+    const wd = getWeekdayFromDateStr(d);
+    if (wd !== null) set.add(wd);
+  });
+  return WEEKDAY_ORDER.filter(wd => set.has(wd));
+};
+
+type WeekdayFilterMode = 'all' | 'any' | 'all_match';
+
+interface StudentScheduleMeta {
+  weekdays: number[];
+  matchedWeekdays: number[];
+  hasAnyMatch: boolean;
+  hasAllMatch: boolean;
+  isExactMatch: boolean;
+  totalDates: number;
+  lastDate: string;
+  startDate: string;
+  applicableDatesCount: number;
+}
 
 const TeacherScheduleComponent: React.FC<TeacherScheduleProps> = ({ onRefresh, students }) => {
   const [schedules, setSchedules] = useState<TeacherSchedule[]>([]);
@@ -47,6 +108,7 @@ const TeacherScheduleComponent: React.FC<TeacherScheduleProps> = ({ onRefresh, s
   const [selectedStudentRowIndices, setSelectedStudentRowIndices] = useState<Set<number>>(new Set());
   const [studentSearchTerm, setStudentSearchTerm] = useState('');
   const [studentFilterGrade, setStudentFilterGrade] = useState('');
+  const [studentWeekdayFilter, setStudentWeekdayFilter] = useState<WeekdayFilterMode>('all');
   const [applyingProgress, setApplyingProgress] = useState<{ 
     current: number; 
     total: number; 
@@ -285,8 +347,62 @@ const TeacherScheduleComponent: React.FC<TeacherScheduleProps> = ({ onRefresh, s
     });
   }, [studentList]);
 
-  // Lọc học sinh theo từ khóa và nhóm
-  const filteredStudents = useMemo(() => {
+  // Trích xuất các thứ trong tuần của lịch dạy muốn áp dụng
+  const scheduleWeekdays = useMemo(() => {
+    return extractWeekdaysFromDates(currentDates);
+  }, [currentDates]);
+
+  const scheduleWeekdaySet = useMemo(() => new Set(scheduleWeekdays), [scheduleWeekdays]);
+
+  const scheduleWeekdaysLabel = useMemo(() => {
+    return scheduleWeekdays.map(wd => WEEKDAY_SHORT_LABELS[wd]).join(', ');
+  }, [scheduleWeekdays]);
+
+  // Tính thông tin thứ học & mức độ trùng thứ với lịch muốn áp dụng cho từng học sinh
+  const studentScheduleMetaMap = useMemo(() => {
+    const map = new Map<Student, StudentScheduleMeta>();
+    const normalizedCurrentDates = currentDates
+      .map(d => cleanDateStr(d))
+      .filter(Boolean);
+
+    studentList.forEach(student => {
+      const rawDates = (student['LỊCH HỌC'] || '')
+        .split(/\s+/)
+        .filter(Boolean)
+        .map(d => cleanDateStr(d))
+        .filter(Boolean)
+        .sort();
+      const weekdays = extractWeekdaysFromDates(rawDates);
+      const matchedWeekdays = weekdays.filter(wd => scheduleWeekdaySet.has(wd));
+      const hasAnyMatch = matchedWeekdays.length > 0;
+      const hasAllMatch =
+        scheduleWeekdays.length > 0 &&
+        scheduleWeekdays.every(wd => weekdays.includes(wd));
+      const isExactMatch =
+        hasAllMatch && weekdays.length === scheduleWeekdays.length;
+
+      const startDate = cleanDateStr(student['NGÀY BẮT ĐẦU']);
+      const applicableDatesCount = startDate
+        ? normalizedCurrentDates.filter(d => d >= startDate).length
+        : normalizedCurrentDates.length;
+
+      map.set(student, {
+        weekdays,
+        matchedWeekdays,
+        hasAnyMatch,
+        hasAllMatch,
+        isExactMatch,
+        totalDates: rawDates.length,
+        lastDate: rawDates.length > 0 ? rawDates[rawDates.length - 1] : '',
+        startDate,
+        applicableDatesCount,
+      });
+    });
+    return map;
+  }, [studentList, currentDates, scheduleWeekdays, scheduleWeekdaySet]);
+
+  // Lọc học sinh theo từ khóa và nhóm (chưa áp dụng lọc thứ)
+  const baseFilteredStudents = useMemo(() => {
     return studentList.filter(s => {
       const matchSearch = matchStudentSearch(s, studentSearchTerm);
       const matchGrade = !studentFilterGrade || 
@@ -294,6 +410,51 @@ const TeacherScheduleComponent: React.FC<TeacherScheduleProps> = ({ onRefresh, s
       return matchSearch && matchGrade;
     });
   }, [studentList, studentSearchTerm, studentFilterGrade]);
+
+  // Thống kê số lượng học sinh trùng thứ trong danh sách đang lọc theo tìm kiếm/nhóm
+  const weekdayFilterCounts = useMemo(() => {
+    let anyCount = 0;
+    let allMatchCount = 0;
+    baseFilteredStudents.forEach(s => {
+      const meta = studentScheduleMetaMap.get(s);
+      if (meta?.hasAnyMatch) anyCount++;
+      if (meta?.hasAllMatch) allMatchCount++;
+    });
+
+    let allGroupsAnyCount = 0;
+    studentList.forEach(s => {
+      if (studentScheduleMetaMap.get(s)?.hasAnyMatch) allGroupsAnyCount++;
+    });
+
+    return { anyCount, allMatchCount, allGroupsAnyCount };
+  }, [baseFilteredStudents, studentList, studentScheduleMetaMap]);
+
+  // Lọc học sinh theo từ khóa, nhóm và thứ học trùng lịch
+  const filteredStudents = useMemo(() => {
+    if (studentWeekdayFilter === 'all' || scheduleWeekdays.length === 0) {
+      return baseFilteredStudents;
+    }
+
+    const matched = baseFilteredStudents.filter(s => {
+      const meta = studentScheduleMetaMap.get(s);
+      if (!meta) return false;
+      if (studentWeekdayFilter === 'all_match') return meta.hasAllMatch;
+      return meta.hasAnyMatch;
+    });
+
+    // Ưu tiên đưa học sinh trùng khớp hoàn toàn / trùng nhiều thứ hơn lên đầu
+    return [...matched].sort((a, b) => {
+      const mA = studentScheduleMetaMap.get(a);
+      const mB = studentScheduleMetaMap.get(b);
+      if (!mA || !mB) return 0;
+      if (mA.isExactMatch !== mB.isExactMatch) return mA.isExactMatch ? -1 : 1;
+      if (mA.hasAllMatch !== mB.hasAllMatch) return mA.hasAllMatch ? -1 : 1;
+      if (mB.matchedWeekdays.length !== mA.matchedWeekdays.length) {
+        return mB.matchedWeekdays.length - mA.matchedWeekdays.length;
+      }
+      return 0;
+    });
+  }, [baseFilteredStudents, studentWeekdayFilter, scheduleWeekdays.length, studentScheduleMetaMap]);
 
   // Tìm nhóm học sinh có tên trùng hoặc tương ứng với lịch dạy hiện tại
   const matchingGroupName = useMemo(() => {
@@ -327,6 +488,7 @@ const TeacherScheduleComponent: React.FC<TeacherScheduleProps> = ({ onRefresh, s
     setShowApplyModal(true);
     setShowConfirmModeDialog(false);
     setStudentSearchTerm('');
+    setStudentWeekdayFilter('all');
     // Nếu có nhóm trùng với lịch dạy thì gợi ý lọc nhóm đó trước
     if (matchingGroupName) {
       setStudentFilterGrade(matchingGroupName);
@@ -406,34 +568,60 @@ const TeacherScheduleComponent: React.FC<TeacherScheduleProps> = ({ onRefresh, s
     });
 
     try {
-      const sortedScheduleDates = [...currentDates].sort();
+      const sortedScheduleDates = Array.from(
+        new Set(currentDates.map(d => cleanDateStr(d)).filter(Boolean))
+      ).sort();
       const batchSize = 3;
+      let updatedStudentCount = 0;
+      let skippedDateStudentsCount = 0;
+      let noValidDatesStudentsCount = 0;
       
       for (let i = 0; i < selectedStudents.length; i += batchSize) {
         const batch = selectedStudents.slice(i, i + batchSize);
         
-        await Promise.all(batch.map(student => {
+        await Promise.all(batch.map(async student => {
+          const studentStartDate = cleanDateStr(student['NGÀY BẮT ĐẦU']);
+          // Không chèn ngày trước ngày học sinh bắt đầu học
+          const validScheduleDates = studentStartDate
+            ? sortedScheduleDates.filter(d => d >= studentStartDate)
+            : sortedScheduleDates;
+
+          if (validScheduleDates.length < sortedScheduleDates.length) {
+            skippedDateStudentsCount++;
+          }
+
+          const currentStudentDates = (student['LỊCH HỌC'] || '')
+            .split(/\s+/)
+            .filter(Boolean)
+            .map(d => cleanDateStr(d))
+            .filter(Boolean);
+
           let newScheduleStr = '';
           if (mode === 'replace') {
-            // Xóa hết lịch cũ: Ghi đè toàn bộ bằng các ngày trong lịch dạy
-            newScheduleStr = sortedScheduleDates.join(' ');
+            // Xóa hết lịch cũ: Chỉ thay thế bằng các ngày từ ngày bắt đầu học trở đi
+            newScheduleStr = validScheduleDates.join(' ');
           } else {
-            // Thêm vào lịch có sẵn: Giữ ngày cũ và gộp thêm ngày mới
-            const currentStudentDates = (student['LỊCH HỌC'] || '')
-              .split(' ')
-              .filter(d => d)
-              .map(d => cleanDateStr(d));
-            const merged = Array.from(new Set([...currentStudentDates, ...sortedScheduleDates])).sort();
+            // Thêm vào lịch có sẵn: Giữ ngày cũ và chỉ gộp thêm ngày từ ngày bắt đầu học trở đi
+            if (validScheduleDates.length === 0) {
+              noValidDatesStudentsCount++;
+              return;
+            }
+            const merged = Array.from(new Set([...currentStudentDates, ...validScheduleDates])).sort();
             newScheduleStr = merged.join(' ');
+          }
+
+          if (mode === 'replace' && validScheduleDates.length === 0) {
+            noValidDatesStudentsCount++;
           }
 
           const updatedData: Student = {
             ...student,
             'LỊCH HỌC': newScheduleStr,
-            'NGÀY BẮT ĐẦU': cleanDateStr(student['NGÀY BẮT ĐẦU'])
+            'NGÀY BẮT ĐẦU': studentStartDate
           };
 
-          return apiService.saveStudent('updateData', updatedData, student.rowIndex);
+          await apiService.saveStudent('updateData', updatedData, student.rowIndex);
+          updatedStudentCount++;
         }));
 
         setApplyingProgress({
@@ -445,7 +633,10 @@ const TeacherScheduleComponent: React.FC<TeacherScheduleProps> = ({ onRefresh, s
       }
 
       const modeName = mode === 'replace' ? 'Xóa hết lịch cũ' : 'Thêm vào lịch có sẵn';
-      alert(`Đã áp dụng thành công lịch dạy "${editName || 'Lịch dạy'}" cho ${selectedStudents.length} học sinh theo phương thức "${modeName}"!`);
+      const skipNote = skippedDateStudentsCount > 0
+        ? `\n(Đã tự động không chèn các ngày trước ngày bắt đầu học cho ${skippedDateStudentsCount} học sinh${noValidDatesStudentsCount > 0 && mode === 'merge' ? `, trong đó ${noValidDatesStudentsCount} học sinh không có buổi mới nào kể từ ngày bắt đầu` : ''}.)`
+        : '';
+      alert(`Đã áp dụng thành công lịch dạy "${editName || 'Lịch dạy'}" cho ${updatedStudentCount} học sinh theo phương thức "${modeName}"!${skipNote}`);
       
       setShowConfirmModeDialog(false);
       setShowApplyModal(false);
@@ -1015,6 +1206,9 @@ const TeacherScheduleComponent: React.FC<TeacherScheduleProps> = ({ onRefresh, s
                   </h3>
                   <p className="text-xs text-blue-200 mt-0.5 font-medium">
                     Lịch: <span className="font-black text-white underline">{editName || 'Lịch dạy'}</span> • Tổng số: <span className="font-black text-white">{currentDates.length} buổi dạy</span>
+                    {scheduleWeekdaysLabel && (
+                      <> • Thứ: <span className="font-black text-amber-300">{scheduleWeekdaysLabel}</span></>
+                    )}
                   </p>
                 </div>
               </div>
@@ -1089,20 +1283,86 @@ const TeacherScheduleComponent: React.FC<TeacherScheduleProps> = ({ onRefresh, s
                 </div>
               </div>
 
+              {/* Bộ lọc học sinh có thứ học trùng với lịch muốn áp dụng (thuận tiện nối lịch học) */}
+              {scheduleWeekdays.length > 0 && (
+                <div className="bg-white border border-emerald-200/80 rounded-xl p-3 flex flex-col md:flex-row md:items-center justify-between gap-2.5 shadow-2xs">
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                    <span className="font-black text-emerald-900 uppercase tracking-wide flex items-center gap-1.5">
+                      <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 text-emerald-600 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z" />
+                      </svg>
+                      Lọc thứ trùng lịch:
+                    </span>
+                    <div className="flex items-center gap-1">
+                      {scheduleWeekdays.map(wd => (
+                        <span
+                          key={wd}
+                          className="px-2 py-0.5 bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-md font-black text-[11px]"
+                        >
+                          {WEEKDAY_SHORT_LABELS[wd]}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setStudentWeekdayFilter('all')}
+                      className={`px-3 py-1.5 rounded-lg font-bold transition-all cursor-pointer border ${
+                        studentWeekdayFilter === 'all'
+                          ? 'bg-blue-700 text-white border-blue-700 shadow-xs'
+                          : 'bg-slate-50 hover:bg-slate-100 text-gray-600 border-gray-200'
+                      }`}
+                    >
+                      Tất cả ({baseFilteredStudents.length})
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setStudentWeekdayFilter('any')}
+                      className={`px-3 py-1.5 rounded-lg font-bold transition-all cursor-pointer border ${
+                        studentWeekdayFilter === 'any'
+                          ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                          : 'bg-emerald-50/70 hover:bg-emerald-100 text-emerald-800 border-emerald-200'
+                      }`}
+                    >
+                      {scheduleWeekdays.length > 1
+                        ? `Có thứ trùng (${weekdayFilterCounts.anyCount})`
+                        : `Trùng ${scheduleWeekdaysLabel} (${weekdayFilterCounts.anyCount})`}
+                    </button>
+
+                    {scheduleWeekdays.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => setStudentWeekdayFilter('all_match')}
+                        className={`px-3 py-1.5 rounded-lg font-bold transition-all cursor-pointer border ${
+                          studentWeekdayFilter === 'all_match'
+                            ? 'bg-teal-700 text-white border-teal-700 shadow-xs'
+                            : 'bg-teal-50/70 hover:bg-teal-100 text-teal-800 border-teal-200'
+                        }`}
+                      >
+                        Trùng đủ {scheduleWeekdaysLabel} ({weekdayFilterCounts.allMatchCount})
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {/* Thao tác chọn nhanh */}
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
                     onClick={handleSelectAllFiltered}
-                    className="px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-lg font-bold transition-all"
+                    className="px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-lg font-bold transition-all cursor-pointer"
                   >
                     Chọn tất cả ({filteredStudents.length})
                   </button>
                   <button
                     type="button"
                     onClick={handleDeselectAll}
-                    className="px-3 py-1.5 bg-gray-100 hover:bg-gray-200 text-gray-600 rounded-lg font-bold transition-all"
+                    className="px-3 py-1.5 bg-gray-100 hover:bg-gray-200 text-gray-600 rounded-lg font-bold transition-all cursor-pointer"
                   >
                     Bỏ chọn tất cả
                   </button>
@@ -1112,7 +1372,7 @@ const TeacherScheduleComponent: React.FC<TeacherScheduleProps> = ({ onRefresh, s
                   <button
                     type="button"
                     onClick={handleQuickSelectMatchingGroup}
-                    className="px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded-lg font-black transition-all flex items-center gap-1.5"
+                    className="px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded-lg font-black transition-all flex items-center gap-1.5 cursor-pointer"
                   >
                     <span>⚡</span>
                     <span>Chọn học sinh Nhóm {matchingGroupName} ({matchingGroupCount} HS)</span>
@@ -1129,7 +1389,31 @@ const TeacherScheduleComponent: React.FC<TeacherScheduleProps> = ({ onRefresh, s
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9.172 16.172a4 4 0 015.656 0M9 10h.01M15 10h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                   </svg>
                   <p className="font-bold text-sm">Không tìm thấy học sinh nào phù hợp!</p>
-                  <p className="text-xs text-gray-400 mt-1">Vui lòng thử tìm kiếm với từ khóa khác hoặc chọn tất cả nhóm.</p>
+                  <p className="text-xs text-gray-400 mt-1">
+                    {studentWeekdayFilter !== 'all' && studentFilterGrade && weekdayFilterCounts.allGroupsAnyCount > 0
+                      ? `Không có học sinh trùng thứ trong Nhóm ${studentFilterGrade}, nhưng có ${weekdayFilterCounts.allGroupsAnyCount} học sinh trùng thứ ở tất cả các nhóm.`
+                      : 'Vui lòng thử tìm kiếm với từ khóa khác hoặc thay đổi bộ lọc nhóm / thứ học.'}
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2 mt-4">
+                    {studentFilterGrade && (
+                      <button
+                        type="button"
+                        onClick={() => setStudentFilterGrade('')}
+                        className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-xs transition-all cursor-pointer"
+                      >
+                        Tìm trên tất cả các nhóm
+                      </button>
+                    )}
+                    {studentWeekdayFilter !== 'all' && (
+                      <button
+                        type="button"
+                        onClick={() => setStudentWeekdayFilter('all')}
+                        className="px-4 py-2 bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-bold rounded-xl transition-all cursor-pointer"
+                      >
+                        Bỏ lọc thứ trùng
+                      </button>
+                    )}
+                  </div>
                 </div>
               ) : (
                 <div className="border border-gray-200 rounded-2xl overflow-hidden shadow-2xs">
@@ -1157,13 +1441,18 @@ const TeacherScheduleComponent: React.FC<TeacherScheduleProps> = ({ onRefresh, s
                         <th className="py-3 px-3">Học sinh</th>
                         <th className="py-3 px-3">Nhóm (Khối)</th>
                         <th className="py-3 px-3">Lớp</th>
+                        <th className="py-3 px-3">Thứ đang học</th>
                         <th className="py-3 px-3 text-right">Lịch học hiện tại</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-100 font-medium">
                       {filteredStudents.map(student => {
                         const isSelected = student.rowIndex ? selectedStudentRowIndices.has(student.rowIndex) : false;
-                        const currentSchedDates = (student['LỊCH HỌC'] || '').split(' ').filter(d => d);
+                        const meta = studentScheduleMetaMap.get(student);
+                        const studentWeekdays = meta?.weekdays || [];
+                        const totalDates = meta?.totalDates || 0;
+                        const lastDate = meta?.lastDate || '';
+
                         return (
                           <tr
                             key={student.rowIndex || student['STT']}
@@ -1184,7 +1473,12 @@ const TeacherScheduleComponent: React.FC<TeacherScheduleProps> = ({ onRefresh, s
                             </td>
                             <td className="py-3 px-3">
                               <div className="font-bold text-gray-900">{student['HỌ TÊN HS']}</div>
-                              <div className="text-[11px] text-gray-400 font-normal">STT: {student['STT']}</div>
+                              <div className="text-[11px] text-gray-400 font-normal flex flex-wrap items-center gap-x-2">
+                                <span>STT: {student['STT']}</span>
+                                {meta?.startDate && (
+                                  <span>• BĐ: {formatDateVN(meta.startDate)}</span>
+                                )}
+                              </div>
                             </td>
                             <td className="py-3 px-3">
                               <span className="inline-block px-2 py-0.5 rounded-md text-[11px] font-bold bg-blue-100 text-blue-800">
@@ -1194,10 +1488,51 @@ const TeacherScheduleComponent: React.FC<TeacherScheduleProps> = ({ onRefresh, s
                             <td className="py-3 px-3 text-gray-600 text-xs">
                               {student['TÊN LỚP'] || '—'}
                             </td>
+                            <td className="py-3 px-3">
+                              {studentWeekdays.length > 0 ? (
+                                <div className="flex flex-wrap items-center gap-1">
+                                  {studentWeekdays.map(wd => {
+                                    const isMatched = scheduleWeekdaySet.has(wd);
+                                    return (
+                                      <span
+                                        key={wd}
+                                        className={`px-1.5 py-0.5 rounded text-[10px] border ${
+                                          isMatched
+                                            ? 'bg-emerald-100 text-emerald-800 border-emerald-300 font-black'
+                                            : 'bg-gray-100 text-gray-500 border-gray-200 font-semibold'
+                                        }`}
+                                        title={isMatched ? 'Trùng thứ với lịch muốn áp dụng' : 'Thứ học hiện tại của học sinh'}
+                                      >
+                                        {WEEKDAY_SHORT_LABELS[wd]}
+                                      </span>
+                                    );
+                                  })}
+                                  {meta?.hasAllMatch && scheduleWeekdays.length > 0 && (
+                                    <span className="px-1.5 py-0.5 rounded text-[9px] font-black uppercase bg-teal-600 text-white">
+                                      Khớp
+                                    </span>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="text-[11px] text-gray-400 italic">Chưa có</span>
+                              )}
+                            </td>
                             <td className="py-3 px-3 text-right">
-                              <span className={`text-xs font-bold ${currentSchedDates.length > 0 ? 'text-gray-700' : 'text-gray-400 italic'}`}>
-                                {currentSchedDates.length > 0 ? `${currentSchedDates.length} buổi` : 'Chưa có lịch'}
-                              </span>
+                              <div className={`text-xs font-bold ${totalDates > 0 ? 'text-gray-700' : 'text-gray-400 italic'}`}>
+                                {totalDates > 0 ? `${totalDates} buổi` : 'Chưa có lịch'}
+                              </div>
+                              {lastDate && (
+                                <div className="text-[10px] text-gray-400 font-normal">
+                                  Đến {formatDateVN(lastDate)}
+                                </div>
+                              )}
+                              {meta && meta.startDate && meta.applicableDatesCount < currentDates.length && (
+                                <div className="text-[10px] font-bold text-amber-700 mt-0.5">
+                                  {meta.applicableDatesCount > 0
+                                    ? `Chèn ${meta.applicableDatesCount}/${currentDates.length} buổi (từ BĐ)`
+                                    : 'Không có buổi từ ngày BĐ'}
+                                </div>
+                              )}
                             </td>
                           </tr>
                         );
@@ -1264,6 +1599,9 @@ const TeacherScheduleComponent: React.FC<TeacherScheduleProps> = ({ onRefresh, s
               <p className="text-xs sm:text-sm text-gray-600 leading-relaxed">
                 Bạn đang chuẩn bị áp dụng lịch dạy <strong className="text-blue-700 font-bold">"{editName || 'Lịch dạy'}"</strong> ({currentDates.length} buổi) cho <strong className="text-blue-700 font-bold">{selectedStudentRowIndices.size} học sinh</strong> đã chọn.
               </p>
+              <div className="bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2 text-[11px] font-bold text-amber-800">
+                Hệ thống tự động bỏ qua các ngày trước Ngày bắt đầu học của từng học sinh.
+              </div>
             </div>
 
             {/* 2 Lựa chọn cụ thể theo yêu cầu */}
@@ -1290,7 +1628,7 @@ const TeacherScheduleComponent: React.FC<TeacherScheduleProps> = ({ onRefresh, s
                     </span>
                   </div>
                   <p className="text-xs text-gray-600 mt-1 leading-relaxed">
-                    Xóa toàn bộ lịch học cũ của các học sinh đã chọn và thay thế bằng chính xác {currentDates.length} ngày trong lịch dạy này.
+                    Xóa toàn bộ lịch học cũ của các học sinh đã chọn và thay thế bằng các ngày từ ngày bắt đầu học trở đi trong lịch dạy này.
                   </p>
                 </div>
               </button>
@@ -1317,7 +1655,7 @@ const TeacherScheduleComponent: React.FC<TeacherScheduleProps> = ({ onRefresh, s
                     </span>
                   </div>
                   <p className="text-xs text-gray-600 mt-1 leading-relaxed">
-                    Giữ nguyên các ngày học đã có trước đây của học sinh và bổ sung thêm các ngày từ lịch dạy này (tự động loại bỏ ngày trùng lặp).
+                    Giữ nguyên các ngày học đã có trước đây của học sinh và chỉ bổ sung thêm các ngày từ ngày bắt đầu học trở đi (tự động loại bỏ ngày trùng lặp).
                   </p>
                 </div>
               </button>
