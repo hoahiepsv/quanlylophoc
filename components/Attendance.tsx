@@ -21,6 +21,19 @@ const Attendance: React.FC<AttendanceProps> = ({ students, onRefresh }) => {
   const [toast, setToast] = useState<{ message: string; type?: 'success' | 'info' | 'error' } | null>(null);
   const [saveProgress, setSaveProgress] = useState<{ current: number; total: number } | null>(null);
 
+  // Chuẩn hóa số điện thoại Việt Nam (bù số 0 đầu nếu Google Sheets lưu dạng số 9 chữ số)
+  const formatVNPhone = (raw: unknown): string => {
+    const digits = String(raw ?? '').replace(/[^\d]/g, '');
+    if (!digits) return '';
+    if (digits.startsWith('84') && digits.length >= 10) {
+      return '0' + digits.slice(2);
+    }
+    if (digits.length === 9 && !digits.startsWith('0')) {
+      return '0' + digits;
+    }
+    return digits;
+  };
+
   const reportJpegRef = useRef<HTMLDivElement>(null);
   const previewModalRef = useRef<HTMLDivElement>(null);
 
@@ -202,7 +215,7 @@ const Attendance: React.FC<AttendanceProps> = ({ students, onRefresh }) => {
       const gradeA = String(a['KHỐI'] || '').trim();
       const gradeB = String(b['KHỐI'] || '').trim();
       if (gradeA !== gradeB) return gradeA.localeCompare(gradeB, 'vi');
-      return (a['HỌ TÊN HS'] || '').localeCompare(b['HỌ TÊN HS'] || '', 'vi');
+      return String(a['HỌ TÊN HS'] ?? '').localeCompare(String(b['HỌ TÊN HS'] ?? ''), 'vi');
     });
   }, [students, filterKhoi, selectedIds]);
 
@@ -1032,7 +1045,35 @@ const Attendance: React.FC<AttendanceProps> = ({ students, onRefresh }) => {
                             <td className="p-2 font-black text-blue-900">{s['HỌ TÊN HS']}</td>
                             <td className="p-2 text-center font-bold">{s['KHỐI']}</td>
                             <td className="p-2 text-center text-gray-500">{s['TÊN LỚP']}</td>
-                            <td className="p-2 text-center text-blue-600">{s['SỐ ĐIỆN THOẠI 1'] || s['SỐ ĐIỆN THOẠI 2'] || '-'}</td>
+                            <td className="p-2 text-center">
+                              {(() => {
+                                const displayPhone = formatVNPhone(s['SỐ ĐIỆN THOẠI 1']) || formatVNPhone(s['SỐ ĐIỆN THOẠI 2']);
+                                return displayPhone ? (
+                                  <div className="inline-flex items-center justify-center gap-1 flex-wrap">
+                                    <a
+                                      href={`tel:${displayPhone}`}
+                                      onClick={(e) => e.stopPropagation()}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold transition-colors"
+                                      title="Nhấn để gọi phụ huynh"
+                                    >
+                                      <span>{displayPhone}</span>
+                                    </a>
+                                    <a
+                                      href={`https://zalo.me/${displayPhone}`}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      onClick={(e) => e.stopPropagation()}
+                                      className="inline-flex items-center px-1.5 py-0.5 rounded-lg bg-[#0068FF] hover:bg-[#0054CC] text-white font-black text-[10px] transition-colors"
+                                      title="Nhắn Zalo phụ huynh"
+                                    >
+                                      Zalo
+                                    </a>
+                                  </div>
+                                ) : (
+                                  <span className="text-gray-400">-</span>
+                                );
+                              })()}
+                            </td>
                             <td className="p-2 text-center">
                               <span className="bg-red-50 text-red-700 px-2 py-0.5 rounded font-black text-[10px]">
                                 {getAbsenceCountInMonth(s, attendanceDate)} buổi
@@ -1128,18 +1169,54 @@ const Attendance: React.FC<AttendanceProps> = ({ students, onRefresh }) => {
             )}
           </div>
           
-          <div className="flex items-center gap-2 mt-0.5">
-            <span className="text-[9px] font-bold text-blue-600 bg-blue-50 px-1.5 py-0.2 rounded-md uppercase">
+          <div className="flex flex-wrap items-center gap-1.5 mt-1">
+            <span className="text-[9px] font-bold text-blue-600 bg-blue-50 px-1.5 py-0.5 rounded-md uppercase">
               {String(student['KHỐI']).startsWith('Nhóm') ? student['KHỐI'] : `Nhóm ${student['KHỐI']}`}
             </span>
             <span className="text-[9px] font-semibold text-gray-400">
               Lớp {student['TÊN LỚP']}
             </span>
-            {student['SỐ ĐIỆN THOẠI 1'] && (
-              <span className="text-[9px] text-gray-400 hidden sm:inline">
-                • {student['SỐ ĐIỆN THOẠI 1']}
-              </span>
-            )}
+            {(() => {
+              const phone1 = formatVNPhone(student['SỐ ĐIỆN THOẠI 1']);
+              const phone2 = formatVNPhone(student['SỐ ĐIỆN THOẠI 2']);
+              const primaryPhone = phone1 || phone2;
+              if (!primaryPhone) return null;
+              return (
+                <div className="inline-flex items-center gap-1 flex-wrap">
+                  <a
+                    href={`tel:${primaryPhone}`}
+                    onClick={(e) => e.stopPropagation()}
+                    className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 active:scale-95 px-2 py-0.5 rounded-md border border-emerald-200/80 transition-all"
+                    title="Nhấn để gọi điện cho phụ huynh"
+                  >
+                    <svg xmlns="http://www.w3.org/2000/svg" className="h-3 w-3 text-emerald-600 flex-shrink-0" viewBox="0 0 20 20" fill="currentColor">
+                      <path d="M2 3a1 1 0 011-1h2.153a1 1 0 01.986.836l.74 4.435a1 1 0 01-.54 1.06l-1.548.773a11.037 11.037 0 006.105 6.105l.774-1.548a1 1 0 011.059-.54l4.435.74a1 1 0 01.836.986V17a1 1 0 01-1 1h-2C7.82 18 2 12.18 2 5V3z" />
+                    </svg>
+                    <span>{primaryPhone}</span>
+                  </a>
+                  <a
+                    href={`https://zalo.me/${primaryPhone}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(e) => e.stopPropagation()}
+                    className="inline-flex items-center gap-0.5 text-[10px] font-black text-white bg-[#0068FF] hover:bg-[#0054CC] active:scale-95 px-1.5 py-0.5 rounded-md transition-all"
+                    title="Mở Zalo phụ huynh"
+                  >
+                    <span>Zalo</span>
+                  </a>
+                  {phone2 && phone2 !== primaryPhone && (
+                    <a
+                      href={`tel:${phone2}`}
+                      onClick={(e) => e.stopPropagation()}
+                      className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50/70 hover:bg-emerald-100 active:scale-95 px-1.5 py-0.5 rounded-md border border-emerald-200/70 transition-all"
+                      title="Gọi SĐT phụ huynh 2"
+                    >
+                      <span>{phone2}</span>
+                    </a>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         </div>
 
