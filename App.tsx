@@ -370,8 +370,8 @@ const App: React.FC = () => {
       }
 
       // 2. Nếu cùng nhóm, sắp xếp theo Tên (chữ cuối cùng của họ tên)
-      const nameA = (a['HỌ TÊN HS'] || '').trim();
-      const nameB = (b['HỌ TÊN HS'] || '').trim();
+      const nameA = String(a['HỌ TÊN HS'] ?? '').trim();
+      const nameB = String(b['HỌ TÊN HS'] ?? '').trim();
       
       const partsA = nameA.split(' ').filter(p => p);
       const partsB = nameB.split(' ').filter(p => p);

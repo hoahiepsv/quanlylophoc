@@ -6,15 +6,16 @@ import { Student } from './types';
  * - Chuyển đổi ký tự đặc biệt đ/Đ ➔ d
  * - Chuyển toàn bộ về chữ thường và cắt khoảng trắng dư thừa
  */
-export const removeVietnameseTones = (str: string): string => {
-  return (str || '')
+export const removeVietnameseTones = (str: unknown): string => {
+  if (str === null || str === undefined) return '';
+  return String(str)
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[đĐ]/g, 'd');
 };
 
-export const normalizeSearchText = (text: string): string => {
-  return removeVietnameseTones(text || '').toLowerCase().trim();
+export const normalizeSearchText = (text: unknown): string => {
+  return removeVietnameseTones(text).toLowerCase().trim();
 };
 
 /**
@@ -28,15 +29,16 @@ export const normalizeSearchText = (text: string): string => {
  *   + Khối / Nhóm
  * - Hỗ trợ cả tìm cụm từ chính xác hoặc tìm nhiều từ khoá kết hợp (VD: "hiep 12a1")
  */
-export const matchStudentSearch = (student: Partial<Student>, searchTerm: string): boolean => {
+export const matchStudentSearch = (student: Partial<Student> | null | undefined, searchTerm: unknown): boolean => {
   const normalizedTerm = normalizeSearchText(searchTerm);
   if (!normalizedTerm) return true;
+  if (!student) return false;
 
-  const nameNorm = normalizeSearchText(student['HỌ TÊN HS'] || '');
-  const phone1Norm = normalizeSearchText(student['SỐ ĐIỆN THOẠI 1'] || '');
-  const phone2Norm = normalizeSearchText(student['SỐ ĐIỆN THOẠI 2'] || '');
-  const classNorm = normalizeSearchText(student['TÊN LỚP'] || '');
-  const gradeNorm = normalizeSearchText(String(student['KHỐI'] || ''));
+  const nameNorm = normalizeSearchText(student['HỌ TÊN HS']);
+  const phone1Norm = normalizeSearchText(student['SỐ ĐIỆN THOẠI 1']);
+  const phone2Norm = normalizeSearchText(student['SỐ ĐIỆN THOẠI 2']);
+  const classNorm = normalizeSearchText(student['TÊN LỚP']);
+  const gradeNorm = normalizeSearchText(student['KHỐI']);
 
   // Kiểm tra từng trường cụ thể
   if (
@@ -82,10 +84,11 @@ export const cleanDateStr = (val: any): string => {
 /**
  * Định dạng ngày đầy đủ tiếng Việt: Thứ ..., ngày DD/MM/YYYY
  */
-export const formatFullDateVN = (dateStr: string): string => {
+export const formatFullDateVN = (dateStr: unknown): string => {
   if (!dateStr) return '';
-  const parts = dateStr.split('-');
-  if (parts.length !== 3) return dateStr;
+  const str = String(dateStr).trim();
+  const parts = str.split('-');
+  if (parts.length !== 3) return str;
   const [y, m, d] = parts.map(Number);
   const date = new Date(y, m - 1, d);
   const days = ['Chủ Nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'];
