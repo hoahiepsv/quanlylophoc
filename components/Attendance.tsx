@@ -1058,16 +1058,6 @@ const Attendance: React.FC<AttendanceProps> = ({ students, onRefresh }) => {
                                     >
                                       <span>{displayPhone}</span>
                                     </a>
-                                    <a
-                                      href={`https://zalo.me/${displayPhone}`}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      onClick={(e) => e.stopPropagation()}
-                                      className="inline-flex items-center px-1.5 py-0.5 rounded-lg bg-[#0068FF] hover:bg-[#0054CC] text-white font-black text-[10px] transition-colors"
-                                      title="Nhắn Zalo phụ huynh"
-                                    >
-                                      Zalo
-                                    </a>
                                   </div>
                                 ) : (
                                   <span className="text-gray-400">-</span>
@@ -1193,16 +1183,6 @@ const Attendance: React.FC<AttendanceProps> = ({ students, onRefresh }) => {
                       <path d="M2 3a1 1 0 011-1h2.153a1 1 0 01.986.836l.74 4.435a1 1 0 01-.54 1.06l-1.548.773a11.037 11.037 0 006.105 6.105l.774-1.548a1 1 0 011.059-.54l4.435.74a1 1 0 01.836.986V17a1 1 0 01-1 1h-2C7.82 18 2 12.18 2 5V3z" />
                     </svg>
                     <span>{primaryPhone}</span>
-                  </a>
-                  <a
-                    href={`https://zalo.me/${primaryPhone}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={(e) => e.stopPropagation()}
-                    className="inline-flex items-center gap-0.5 text-[10px] font-black text-white bg-[#0068FF] hover:bg-[#0054CC] active:scale-95 px-1.5 py-0.5 rounded-md transition-all"
-                    title="Mở Zalo phụ huynh"
-                  >
-                    <span>Zalo</span>
                   </a>
                   {phone2 && phone2 !== primaryPhone && (
                     <a
