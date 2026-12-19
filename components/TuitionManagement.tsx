@@ -42,8 +42,10 @@ import {
   Zap,
   ArrowUp,
   ArrowDown,
-  ArrowUpDown
+  ArrowUpDown,
+  Image as ImageIcon
 } from 'lucide-react';
+import TuitionJpegExportModal from './TuitionJpegExportModal';
 import * as XLSX from 'xlsx';
 import { saveAs } from 'file-saver';
 
@@ -103,6 +105,7 @@ const TuitionManagement: React.FC<TuitionManagementProps> = ({ students, onRefre
 
   // Trạng thái xử lý
   const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [isJpegModalOpen, setIsJpegModalOpen] = useState<boolean>(false);
   const [savingProgress, setSavingProgress] = useState<{ current: number; total: number } | null>(null);
   const [toastMessage, setToastMessage] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
 
@@ -1019,33 +1022,43 @@ const TuitionManagement: React.FC<TuitionManagementProps> = ({ students, onRefre
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full lg:w-auto">
+          <div className="grid grid-cols-3 sm:flex sm:flex-wrap items-center gap-2 w-full lg:w-auto">
             <button
               onClick={() => onRefresh()}
               disabled={isSaving}
-              className="flex items-center justify-center gap-1.5 px-3 sm:px-4 min-h-[42px] bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-xl text-xs font-black transition-all border border-blue-100 shadow-xs active:scale-95 cursor-pointer disabled:opacity-60"
+              className="flex items-center justify-center gap-1.5 px-2.5 sm:px-4 min-h-[42px] bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-xl text-[11px] sm:text-xs font-black transition-all border border-blue-100 shadow-xs active:scale-95 cursor-pointer disabled:opacity-60"
             >
               <RotateCw className="w-4 h-4 shrink-0" />
               <span className="sm:hidden">ĐỒNG BỘ</span>
               <span className="hidden sm:inline">ĐỒNG BỘ DỮ LIỆU</span>
             </button>
             <button
+              type="button"
+              onClick={() => setIsJpegModalOpen(true)}
+              className="flex items-center justify-center gap-1.5 px-2.5 sm:px-4 min-h-[42px] bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-[11px] sm:text-xs font-black transition-all shadow-md active:scale-95 cursor-pointer"
+            >
+              <ImageIcon className="w-4 h-4 shrink-0" />
+              <span className="truncate">
+                XUẤT JPEG{selectedRowIndexes.size > 0 ? ` (${selectedRowIndexes.size})` : ''}
+              </span>
+            </button>
+            <button
               onClick={exportToExcel}
-              className="flex items-center justify-center gap-1.5 px-3 sm:px-4 min-h-[42px] bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black transition-all shadow-md active:scale-95 cursor-pointer"
+              className="flex items-center justify-center gap-1.5 px-2.5 sm:px-4 min-h-[42px] bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[11px] sm:text-xs font-black transition-all shadow-md active:scale-95 cursor-pointer"
             >
               <Download className="w-4 h-4 shrink-0" />
               <span className="truncate">
                 {paymentMode === 'monthly'
-                  ? `XUẤT T${selectedMonth}`
+                  ? `EXCEL T${selectedMonth}`
                   : paymentMode === 'semester'
-                  ? `XUẤT ${selectedSemesters.join('&')}`
-                  : 'XUẤT EXCEL'}
+                  ? `EXCEL ${selectedSemesters.join('&')}`
+                  : 'EXCEL'}
               </span>
               <span className="hidden sm:inline">
                 {paymentMode === 'monthly'
                   ? ` (Tháng ${selectedMonth})`
                   : paymentMode === 'semester'
-                  ? ` (Excel)`
+                  ? ''
                   : ' THEO BUỔI'}
               </span>
             </button>
@@ -2776,6 +2789,16 @@ const TuitionManagement: React.FC<TuitionManagementProps> = ({ students, onRefre
           </div>
         );
       })()}
+      <TuitionJpegExportModal
+        isOpen={isJpegModalOpen}
+        onClose={() => setIsJpegModalOpen(false)}
+        students={students}
+        initialSelectedRowIndexes={Array.from(selectedRowIndexes)}
+        initialFilterGrade={filterGrade}
+        onExportComplete={count => {
+          showToast(`✓ Đã xuất thành công ${count} file báo cáo JPEG học phí!`, 'success');
+        }}
+      />
     </div>
   );
 };

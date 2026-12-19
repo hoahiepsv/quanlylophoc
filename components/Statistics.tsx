@@ -39,6 +39,9 @@ interface StatisticsProps {
 const Statistics: React.FC<StatisticsProps> = ({ students }) => {
   const [selectedStudentName, setSelectedStudentName] = useState<string>('');
   const [selectedStudentNames, setSelectedStudentNames] = useState<string[]>([]);
+  const [selectedPaidNames, setSelectedPaidNames] = useState<string[]>([]);
+  const [selectedDebtorNames, setSelectedDebtorNames] = useState<string[]>([]);
+  const [exportProgress, setExportProgress] = useState<string>('');
   const [reportSearchTerm, setReportSearchTerm] = useState('');
   const [reportFilterGrade, setReportFilterGrade] = useState('');
   const [statsFilterGrade, setStatsFilterGrade] = useState('');
@@ -830,6 +833,53 @@ const Statistics: React.FC<StatisticsProps> = ({ students }) => {
     }
   };
 
+  const exportIndividualReportsJPG = async (rawNames: string[], sourceKey: 'paid' | 'debtor') => {
+    const uniqueNames = Array.from(new Set(rawNames.filter(Boolean)));
+    if (uniqueNames.length === 0) return;
+
+    setIsExporting(true);
+    const originalSelected = selectedStudentName;
+    try {
+      for (let i = 0; i < uniqueNames.length; i++) {
+        const name = uniqueNames[i];
+        setExportProgress(`${sourceKey}:${i + 1}/${uniqueNames.length}`);
+        setSelectedStudentName(name);
+
+        // Chờ React render lại template báo cáo cá nhân ẩn
+        await new Promise<void>(resolve =>
+          requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 300)))
+        );
+
+        if (jpegTemplateRef.current) {
+          const canvas = await html2canvas(jpegTemplateRef.current, {
+            scale: 3,
+            useCORS: true,
+            backgroundColor: '#ffffff',
+            logging: false,
+            width: 800,
+          });
+          const blob = await new Promise<Blob | null>(resolve =>
+            canvas.toBlob(b => resolve(b), 'image/jpeg', 0.95)
+          );
+          if (blob) {
+            const safeName = name.trim().replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, '_');
+            saveAs(blob, `Bao_Cao_${safeName}_${currentMonthTag.replace('/', '_')}.jpg`);
+          }
+          if (i < uniqueNames.length - 1) {
+            await new Promise(resolve => setTimeout(resolve, 350));
+          }
+        }
+      }
+    } catch (err) {
+      console.error(err);
+      alert("Lỗi khi xuất báo cáo JPEG cá nhân.");
+    } finally {
+      setSelectedStudentName(originalSelected);
+      setExportProgress('');
+      setIsExporting(false);
+    }
+  };
+
   const exportStudentReportJPG = async () => {
     if (!selectedStudent || !studentDetailStats || !jpegTemplateRef.current) return;
     setIsExporting(true);
@@ -1096,7 +1146,11 @@ const Statistics: React.FC<StatisticsProps> = ({ students }) => {
                 <span className="text-[10px] font-black text-blue-500 uppercase">Chọn nhóm:</span>
                 <select 
                   value={statsFilterGrade}
-                  onChange={(e) => setStatsFilterGrade(e.target.value)}
+                  onChange={(e) => {
+                    setStatsFilterGrade(e.target.value);
+                    setSelectedPaidNames([]);
+                    setSelectedDebtorNames([]);
+                  }}
                   className="bg-blue-50 border border-blue-100 rounded-lg px-3 py-1 text-[11px] font-black text-blue-800 outline-none focus:ring-2 focus:ring-blue-500"
                 >
                   <option value="">Tất cả</option>
@@ -1134,20 +1188,16 @@ const Statistics: React.FC<StatisticsProps> = ({ students }) => {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
-          <div className="bg-blue-50 p-6 rounded-2xl border border-blue-100">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 md:gap-6">
+          <div className="bg-blue-50 p-5 md:p-6 rounded-2xl border border-blue-100">
             <p className="text-[10px] font-black text-blue-400 uppercase tracking-widest mb-1">Sĩ số nhóm</p>
             <p className="text-3xl font-black text-blue-900">{filteredStudentsForStats.length}</p>
           </div>
-          <div className="bg-emerald-50 p-6 rounded-2xl border border-emerald-100">
+          <div className="bg-emerald-50 p-5 md:p-6 rounded-2xl border border-emerald-100">
             <p className="text-[10px] font-black text-emerald-400 uppercase tracking-widest mb-1">Đã đóng (T{currentMonth})</p>
             <p className="text-3xl font-black text-emerald-600">{classStats.paidThisMonth.length}</p>
           </div>
-          <div className="bg-red-50 p-6 rounded-2xl border border-red-100">
-            <p className="text-[10px] font-black text-red-400 uppercase tracking-widest mb-1">Chuẩn bị đóng (T{currentMonth})</p>
-            <p className="text-3xl font-black text-red-600">{classStats.unpaidThisMonth.length}</p>
-          </div>
-          <div className="bg-orange-50 p-6 rounded-2xl border border-orange-100">
+          <div className="bg-orange-50 p-5 md:p-6 rounded-2xl border border-orange-100">
             <p className="text-[10px] font-black text-orange-400 uppercase tracking-widest mb-1">Nợ phí cũ</p>
             <p className="text-3xl font-black text-orange-600">{classStats.debtors.length}</p>
           </div>
@@ -1155,51 +1205,208 @@ const Statistics: React.FC<StatisticsProps> = ({ students }) => {
 
         <div className="mt-8 space-y-8">
           <div>
-            <h3 className="text-[11px] font-black text-emerald-600 uppercase mb-3 tracking-wider flex items-center gap-2">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-600"></span>
-              Học sinh đã hoàn thành học phí tháng này
-            </h3>
-            <div className="flex flex-wrap gap-2">
-              {classStats.paidThisMonth.map((s, i) => (
-                <span key={i} className="bg-emerald-50 text-emerald-700 px-3 py-2 rounded-xl text-[11px] font-bold border border-emerald-100 shadow-sm">
-                  {s['HỌ TÊN HS']} - <span className="opacity-60">{s['TÊN LỚP']}</span>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+              <h3 className="text-[11px] font-black text-emerald-600 uppercase tracking-wider flex items-center gap-2">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-600"></span>
+                Học sinh đã hoàn thành học phí tháng này
+                <span className="bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded-full text-[10px] font-black">
+                  {selectedPaidNames.length > 0
+                    ? `${selectedPaidNames.length}/${classStats.paidThisMonth.length}`
+                    : classStats.paidThisMonth.length}
                 </span>
-              ))}
-              {classStats.paidThisMonth.length === 0 && <span className="text-gray-400 font-bold text-xs italic">Chưa có ai hoàn thành học phí tháng này.</span>}
-            </div>
-          </div>
-          <div>
-            <h3 className="text-[11px] font-black text-red-500 uppercase mb-3 tracking-wider flex items-center gap-2">
-              <span className="w-1.5 h-1.5 rounded-full bg-red-500"></span>
-              Học sinh chuẩn bị đóng phí tháng này
-            </h3>
-            <div className="flex flex-wrap gap-2">
-              {classStats.unpaidThisMonth.map((s, i) => (
-                <span key={i} className="bg-red-50 text-red-700 px-3 py-2 rounded-xl text-[11px] font-bold border border-red-100 shadow-sm">
-                  {s['HỌ TÊN HS']} - <span className="opacity-60">{s['TÊN LỚP']}</span>
-                </span>
-              ))}
-              {classStats.unpaidThisMonth.length === 0 && <span className="text-emerald-600 font-bold text-xs">Tất cả đã hoàn thành! ✅</span>}
-            </div>
-          </div>
-          <div>
-            <h3 className="text-[11px] font-black text-orange-500 uppercase mb-3 tracking-wider flex items-center gap-2">
-              <span className="w-1.5 h-1.5 rounded-full bg-orange-500"></span>
-              Học sinh nợ phí các tháng trước
-            </h3>
-            <div className="flex flex-wrap gap-3">
-              {classStats.debtors.map((d, i) => (
-                <div key={i} className="bg-white border border-orange-200 px-4 py-2.5 rounded-2xl shadow-sm flex items-center gap-3">
-                  <span className="text-xs font-bold text-gray-800">
-                    {d.student['HỌ TÊN HS']} - <span className="text-gray-400 font-medium">{d.student['TÊN LỚP']}</span>
-                  </span>
-                  <span className="text-[10px] font-black bg-orange-100 text-orange-700 px-2.5 py-1 rounded-lg uppercase border border-orange-200">
-                    Nợ: {d.unpaidMonths.join(', ')}
-                  </span>
+              </h3>
+              {classStats.paidThisMonth.length > 0 && (
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const allPaidNames = classStats.paidThisMonth.map(s => s['HỌ TÊN HS']);
+                      if (selectedPaidNames.length === allPaidNames.length) {
+                        setSelectedPaidNames([]);
+                      } else {
+                        setSelectedPaidNames(allPaidNames);
+                      }
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-[10px] font-black uppercase transition-colors"
+                  >
+                    {selectedPaidNames.length === classStats.paidThisMonth.length ? 'Bỏ chọn tất cả' : 'Chọn tất cả'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={selectedPaidNames.length === 0 || isExporting}
+                    onClick={() => exportIndividualReportsJPG(selectedPaidNames, 'paid')}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[10px] font-black uppercase transition-all ${
+                      selectedPaidNames.length > 0 && !isExporting
+                        ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm active:scale-95'
+                        : 'bg-gray-100 text-gray-400 cursor-not-allowed'
+                    }`}
+                  >
+                    <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
+                    </svg>
+                    {exportProgress.startsWith('paid:')
+                      ? `Đang xuất ${exportProgress.split(':')[1]}`
+                      : `Xuất JPEG${selectedPaidNames.length > 0 ? ` (${selectedPaidNames.length})` : ''}`}
+                  </button>
                 </div>
-              ))}
-              {classStats.debtors.length === 0 && <span className="text-emerald-600 font-bold text-xs">Tuyệt vời! Không có nợ cũ. ✨</span>}
+              )}
             </div>
+            {classStats.paidThisMonth.length > 0 ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                {classStats.paidThisMonth.map((s, i) => {
+                  const name = s['HỌ TÊN HS'];
+                  const isChecked = selectedPaidNames.includes(name);
+                  const toggle = () => {
+                    setSelectedPaidNames(prev =>
+                      prev.includes(name) ? prev.filter(n => n !== name) : [...prev, name]
+                    );
+                  };
+                  return (
+                    <div
+                      key={i}
+                      onClick={toggle}
+                      className={`flex items-center justify-between gap-2 border px-3 py-2 rounded-lg transition-all cursor-pointer select-none min-w-0 ${
+                        isChecked
+                          ? 'bg-emerald-50 border-emerald-400 ring-1 ring-emerald-200 shadow-xs'
+                          : 'bg-emerald-50/60 hover:bg-emerald-50 border-emerald-100'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                        <div
+                          className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors ${
+                            isChecked
+                              ? 'bg-emerald-600 border-emerald-600 text-white'
+                              : 'bg-white border-emerald-300'
+                          }`}
+                        >
+                          {isChecked && (
+                            <svg xmlns="http://www.w3.org/2000/svg" className="h-3 w-3" viewBox="0 0 20 20" fill="currentColor">
+                              <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
+                            </svg>
+                          )}
+                        </div>
+                        <span className="text-xs font-bold text-emerald-900 truncate" title={name}>
+                          {name}
+                        </span>
+                      </div>
+                      <span className="text-[10px] font-semibold text-emerald-700/80 bg-white/80 border border-emerald-100 px-1.5 py-0.5 rounded shrink-0">
+                        {s['TÊN LỚP']}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <span className="text-gray-400 font-bold text-xs italic">Chưa có ai hoàn thành học phí tháng này.</span>
+            )}
+          </div>
+          <div>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+              <h3 className="text-[11px] font-black text-orange-500 uppercase tracking-wider flex items-center gap-2">
+                <span className="w-1.5 h-1.5 rounded-full bg-orange-500"></span>
+                Học sinh nợ phí các tháng trước
+                <span className="bg-orange-100 text-orange-700 px-2 py-0.5 rounded-full text-[10px] font-black">
+                  {selectedDebtorNames.length > 0
+                    ? `${selectedDebtorNames.length}/${classStats.debtors.length}`
+                    : classStats.debtors.length}
+                </span>
+              </h3>
+              {classStats.debtors.length > 0 && (
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const allDebtorNames = classStats.debtors.map(d => d.student['HỌ TÊN HS']);
+                      if (selectedDebtorNames.length === allDebtorNames.length) {
+                        setSelectedDebtorNames([]);
+                      } else {
+                        setSelectedDebtorNames(allDebtorNames);
+                      }
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg border border-orange-200 bg-orange-50 hover:bg-orange-100 text-orange-700 text-[10px] font-black uppercase transition-colors"
+                  >
+                    {selectedDebtorNames.length === classStats.debtors.length ? 'Bỏ chọn tất cả' : 'Chọn tất cả'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={selectedDebtorNames.length === 0 || isExporting}
+                    onClick={() => exportIndividualReportsJPG(selectedDebtorNames, 'debtor')}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[10px] font-black uppercase transition-all ${
+                      selectedDebtorNames.length > 0 && !isExporting
+                        ? 'bg-orange-500 hover:bg-orange-600 text-white shadow-sm active:scale-95'
+                        : 'bg-gray-100 text-gray-400 cursor-not-allowed'
+                    }`}
+                  >
+                    <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
+                    </svg>
+                    {exportProgress.startsWith('debtor:')
+                      ? `Đang xuất ${exportProgress.split(':')[1]}`
+                      : `Xuất JPEG${selectedDebtorNames.length > 0 ? ` (${selectedDebtorNames.length})` : ''}`}
+                  </button>
+                </div>
+              )}
+            </div>
+            {classStats.debtors.length > 0 ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                {classStats.debtors.map((d, i) => {
+                  const name = d.student['HỌ TÊN HS'];
+                  const isChecked = selectedDebtorNames.includes(name);
+                  const toggle = () => {
+                    setSelectedDebtorNames(prev =>
+                      prev.includes(name) ? prev.filter(n => n !== name) : [...prev, name]
+                    );
+                  };
+                  return (
+                    <div
+                      key={i}
+                      onClick={toggle}
+                      className={`flex flex-col justify-between gap-1.5 border px-3 py-2.5 rounded-lg shadow-xs transition-all cursor-pointer select-none min-w-0 h-full ${
+                        isChecked
+                          ? 'bg-orange-50/80 border-orange-400 ring-1 ring-orange-200'
+                          : 'bg-white hover:bg-orange-50/30 border-orange-200'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 min-w-0">
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                          <div
+                            className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors ${
+                              isChecked
+                                ? 'bg-orange-500 border-orange-500 text-white'
+                                : 'bg-white border-orange-300'
+                            }`}
+                          >
+                            {isChecked && (
+                              <svg xmlns="http://www.w3.org/2000/svg" className="h-3 w-3" viewBox="0 0 20 20" fill="currentColor">
+                                <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
+                              </svg>
+                            )}
+                          </div>
+                          <span className="text-xs font-bold text-gray-800 truncate" title={name}>
+                            {name}
+                          </span>
+                        </div>
+                        <span className="text-[10px] font-semibold text-gray-500 bg-gray-50 border border-gray-200 px-1.5 py-0.5 rounded shrink-0">
+                          {d.student['TÊN LỚP']}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1 pl-6">
+                        {d.unpaidMonths.map((monthLabel, idx) => (
+                          <span
+                            key={idx}
+                            className="inline-block text-[9px] font-black bg-orange-100 text-orange-700 px-1.5 py-0.5 rounded uppercase border border-orange-200 whitespace-nowrap"
+                          >
+                            {monthLabel}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <span className="text-emerald-600 font-bold text-xs">Tuyệt vời! Không có nợ cũ. ✨</span>
+            )}
           </div>
         </div>
       </div>
@@ -1271,18 +1478,18 @@ const Statistics: React.FC<StatisticsProps> = ({ students }) => {
                 {selectedStudentNames.length === filteredStudentsForReport.length ? 'Bỏ chọn tất cả' : 'Chọn tất cả'}
               </button>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
               {filteredStudentsForReport.map((s, idx) => (
                 <div 
                   key={idx} 
-                  className={`flex items-center gap-3 p-3 rounded-xl border transition-all ${
+                  className={`flex items-center gap-2.5 p-2.5 rounded-xl border transition-all min-w-0 ${
                     selectedStudentName === s['HỌ TÊN HS']
                     ? 'bg-blue-50 border-blue-200 shadow-sm' 
                     : 'bg-white border-gray-100 hover:bg-gray-50'
                   }`}
                 >
                   <div 
-                    className={`w-5 h-5 rounded-md border flex items-center justify-center transition-all cursor-pointer ${
+                    className={`w-4 h-4 rounded border flex items-center justify-center transition-all cursor-pointer shrink-0 ${
                       selectedStudentNames.includes(s['HỌ TÊN HS']) 
                       ? 'bg-blue-600 border-blue-600 text-white' 
                       : 'bg-white border-gray-300'
@@ -1297,23 +1504,28 @@ const Statistics: React.FC<StatisticsProps> = ({ students }) => {
                     }}
                   >
                     {selectedStudentNames.includes(s['HỌ TÊN HS']) && (
-                      <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor">
+                      <svg xmlns="http://www.w3.org/2000/svg" className="h-3 w-3" viewBox="0 0 20 20" fill="currentColor">
                         <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
                       </svg>
                     )}
                   </div>
                   <div 
-                    className="flex flex-col flex-grow cursor-pointer"
+                    className="flex flex-col flex-grow cursor-pointer min-w-0"
                     onClick={() => setSelectedStudentName(s['HỌ TÊN HS'])}
                   >
-                    <span className={`text-xs font-bold ${selectedStudentName === s['HỌ TÊN HS'] ? 'text-blue-900' : 'text-gray-700'}`}>
+                    <span
+                      className={`text-xs font-bold truncate ${selectedStudentName === s['HỌ TÊN HS'] ? 'text-blue-900' : 'text-gray-700'}`}
+                      title={s['HỌ TÊN HS']}
+                    >
                       {s['HỌ TÊN HS']}
                     </span>
-                    <span className="text-[9px] text-gray-400 font-medium">Nhóm {s['KHỐI']} - {s['TÊN LỚP']}</span>
+                    <span className="text-[9px] text-gray-400 font-medium truncate">
+                      Nhóm {s['KHỐI']} - {s['TÊN LỚP']}
+                    </span>
                   </div>
                   {selectedStudentName === s['HỌ TÊN HS'] && (
-                    <div className="ml-auto">
-                      <span className="bg-blue-600 text-white text-[8px] font-black px-1.5 py-0.5 rounded-full uppercase">Đang xem</span>
+                    <div className="ml-auto shrink-0">
+                      <span className="bg-blue-600 text-white text-[8px] font-black px-1.5 py-0.5 rounded-full uppercase">Xem</span>
                     </div>
                   )}
                 </div>
