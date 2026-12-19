@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { Student } from '../types';
 import { apiService } from '../services/apiService';
-import { matchStudentSearch, cleanDateStr, formatFullDateVN } from '../utils';
+import { matchStudentSearch, cleanDateStr, formatFullDateVN, parseScheduleEntries } from '../utils';
 import html2canvas from 'html2canvas';
 
 interface AttendanceProps {
@@ -57,10 +57,16 @@ const Attendance: React.FC<AttendanceProps> = ({ students, onRefresh }) => {
     setSelectedIds(currentAbsences);
   }, [attendanceDate, students]);
 
-  // Kiểm tra học sinh có lịch học vào ngày điểm danh hay không
+  // Kiểm tra học sinh có lịch học vào ngày điểm danh hay không (tự động loại bỏ ngày nghỉ)
   const hasScheduleOnDate = (s: Student, dateStr: string): boolean => {
-    const scheduleDates = (s['LỊCH HỌC'] || '').split(' ').filter(Boolean).map(d => cleanDateStr(d));
-    return scheduleDates.includes(dateStr);
+    const { studyDates } = parseScheduleEntries(s['LỊCH HỌC']);
+    return studyDates.includes(dateStr);
+  };
+
+  // Kiểm tra học sinh có được đánh dấu ngày nghỉ vào ngày điểm danh hay không
+  const hasHolidayOnDate = (s: Student, dateStr: string): boolean => {
+    const { holidayDates } = parseScheduleEntries(s['LỊCH HỌC']);
+    return holidayDates.includes(dateStr);
   };
 
   // Đếm số buổi vắng của học sinh trong tháng của ngày điểm danh
@@ -113,6 +119,14 @@ const Attendance: React.FC<AttendanceProps> = ({ students, onRefresh }) => {
   const allScheduledStudentsToday = useMemo(() => {
     return students.filter(s => hasScheduleOnDate(s, attendanceDate));
   }, [students, attendanceDate]);
+
+  // Số học sinh được đánh dấu nghỉ vào ngày điểm danh (đã loại khỏi danh sách điểm danh)
+  const holidayStudentsTodayCount = useMemo(() => {
+    const targetStudents = filterKhoi
+      ? students.filter(s => String(s['KHỐI'] || '').trim() === filterKhoi)
+      : students;
+    return targetStudents.filter(s => hasHolidayOnDate(s, attendanceDate)).length;
+  }, [students, filterKhoi, attendanceDate]);
 
   // Thống kê tổng hợp cho màn hình điểm danh hiện tại
   const systemStats = useMemo(() => {
@@ -218,6 +232,19 @@ const Attendance: React.FC<AttendanceProps> = ({ students, onRefresh }) => {
       return String(a['HỌ TÊN HS'] ?? '').localeCompare(String(b['HỌ TÊN HS'] ?? ''), 'vi');
     });
   }, [students, filterKhoi, selectedIds]);
+
+  // Đếm số thay đổi điểm danh chưa lưu so với dữ liệu gốc
+  const pendingChangeCount = useMemo(() => {
+    let count = 0;
+    students.forEach(student => {
+      if (!student.rowIndex) return;
+      const isNowAbsent = selectedIds.has(student.rowIndex);
+      const currentAbsencesList = (student['ĐIỂM DANH HS'] || '').split(' ').filter(d => d).map(d => cleanDateStr(d));
+      const wasAbsentInDB = currentAbsencesList.includes(attendanceDate);
+      if (isNowAbsent !== wasAbsentInDB) count++;
+    });
+    return count;
+  }, [students, selectedIds, attendanceDate]);
 
   // Bật/tắt trạng thái vắng của học sinh
   const toggleStudent = (rowIndex: number) => {
@@ -341,7 +368,7 @@ const Attendance: React.FC<AttendanceProps> = ({ students, onRefresh }) => {
       showToast("✓ Đã xuất và tải về ảnh JPEG báo cáo học sinh vắng thành công!");
     } catch (err: any) {
       console.error(err);
-      alert("Lỗi khi tạo hình ảnh JPEG: " + (err?.message || 'Vui lòng thử lại'));
+      showToast("Lỗi khi tạo hình ảnh JPEG: " + (err?.message || 'Vui lòng thử lại'), 'error');
     } finally {
       setIsExporting(false);
     }
@@ -352,267 +379,277 @@ const Attendance: React.FC<AttendanceProps> = ({ students, onRefresh }) => {
     : 'Tất cả các nhóm';
 
   return (
-    <div className="space-y-4 animate-fadeIn pb-28 md:pb-12 max-w-7xl mx-auto">
+    <div className="space-y-3.5 sm:space-y-4 animate-fadeIn pb-24 sm:pb-24 max-w-7xl mx-auto">
       {/* Toast thông báo nhanh */}
       {toast && (
-        <div className={`fixed top-5 right-5 z-[100] text-white px-5 py-3 rounded-2xl shadow-2xl text-xs font-bold flex items-center gap-3 border animate-fadeIn ${
+        <div className={`fixed top-3 left-3 right-3 sm:left-auto sm:right-5 sm:top-5 sm:max-w-sm z-[100] text-white px-4 py-3 rounded-2xl shadow-2xl text-xs font-bold flex items-center gap-2.5 border animate-fadeIn ${
           toast.type === 'error'
             ? 'bg-red-950 border-red-800 text-red-100'
             : toast.type === 'info'
             ? 'bg-blue-950 border-blue-800 text-blue-100'
             : 'bg-slate-900 border-slate-700 text-white'
         }`}>
-          <span className={`w-2 h-2 rounded-full ${
+          <span className={`w-2 h-2 rounded-full shrink-0 ${
             toast.type === 'error' ? 'bg-red-400' : toast.type === 'info' ? 'bg-blue-400' : 'bg-emerald-400'
           } animate-ping`}></span>
-          <span>{toast.message}</span>
+          <span className="leading-snug">{toast.message}</span>
         </div>
       )}
 
-      {/* HEADER CARD: Quản lý ngày & Thống kê & Nút xuất báo cáo JPEG */}
-      <div className="bg-white p-4 sm:p-5 rounded-2xl shadow-sm border border-blue-50">
-        <div className="flex flex-col gap-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-gray-100 pb-3">
-            <div>
-              <div className="flex items-center gap-2">
-                <div className="w-2 h-5 bg-blue-600 rounded-full"></div>
-                <h2 className="text-base sm:text-lg font-black text-blue-950 uppercase tracking-tight">
-                  Điểm danh học sinh theo nhóm
-                </h2>
-              </div>
-              <p className="text-xs text-gray-500 font-medium mt-0.5 ml-4">
+      {/* HEADER CARD: Tiêu đề, Chọn ngày, KPI & Xuất báo cáo */}
+      <div className="bg-white p-4 sm:p-5 md:p-6 rounded-2xl shadow-sm border border-blue-100/80 space-y-3.5 sm:space-y-4">
+        {/* Hàng 1: Tiêu đề + Điều hướng ngày */}
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3.5 border-b border-gray-100">
+          <div className="min-w-0">
+            <h2 className="text-base sm:text-lg font-black text-blue-950 uppercase tracking-tight flex items-center gap-2.5">
+              <span className="w-2 h-6 bg-blue-600 rounded-full shrink-0"></span>
+              <span>Điểm danh học sinh</span>
+            </h2>
+            <p className="text-xs text-gray-500 font-medium mt-1 ml-[18px] flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span>
                 {formatFullDateVN(attendanceDate)} • <span className="font-bold text-blue-700">{groupDisplayName}</span>
-              </p>
-            </div>
-
-            {/* Điều hướng và chọn ngày điểm danh */}
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <button
-                type="button"
-                onClick={() => changeDateByOffset(-1)}
-                className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-gray-700 rounded-xl text-xs font-bold transition-all cursor-pointer"
-                title="Ngày hôm trước"
-              >
-                ◀
-              </button>
-              <input 
-                type="date" 
-                value={attendanceDate}
-                onChange={(e) => setAttendanceDate(e.target.value)}
-                className="bg-blue-50/70 border border-blue-200 text-xs font-black text-blue-900 focus:ring-2 focus:ring-blue-500 outline-none rounded-xl px-3 py-1.5 cursor-pointer"
-              />
-              <button
-                type="button"
-                onClick={() => changeDateByOffset(1)}
-                className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-gray-700 rounded-xl text-xs font-bold transition-all cursor-pointer"
-                title="Ngày hôm sau"
-              >
-                ▶
-              </button>
-              <button
-                type="button"
-                onClick={() => setAttendanceDate(cleanDateStr(new Date()))}
-                className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-black transition-all shadow-xs cursor-pointer ml-1"
-              >
-                Hôm nay
-              </button>
-            </div>
-          </div>
-
-          {/* Hộp thống kê KPI ngày điểm danh */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-            <div className="bg-gradient-to-br from-blue-50/70 to-blue-100/40 p-3 rounded-2xl border border-blue-100">
-              <span className="text-[10px] font-black text-blue-600 uppercase block">HS Có lịch hôm nay</span>
-              <div className="flex items-baseline gap-1 mt-1">
-                <span className="text-xl font-black text-blue-950">{systemStats.totalScheduled}</span>
-                <span className="text-[11px] font-bold text-gray-400">/ {systemStats.totalInGroup} HS</span>
-              </div>
-            </div>
-
-            <div className="bg-gradient-to-br from-emerald-50/70 to-emerald-100/40 p-3 rounded-2xl border border-emerald-100">
-              <span className="text-[10px] font-black text-emerald-600 uppercase block">Có mặt đi học</span>
-              <div className="flex items-baseline gap-1 mt-1">
-                <span className="text-xl font-black text-emerald-800">{systemStats.presentCount}</span>
-                <span className="text-[11px] font-bold text-emerald-600">({systemStats.presentRate}%)</span>
-              </div>
-            </div>
-
-            <div className="bg-gradient-to-br from-red-50/70 to-red-100/40 p-3 rounded-2xl border border-red-100">
-              <span className="text-[10px] font-black text-red-600 uppercase block">Vắng mặt</span>
-              <div className="flex items-baseline gap-1 mt-1">
-                <span className="text-xl font-black text-red-800">{systemStats.absentCount}</span>
-                <span className="text-[11px] font-bold text-red-500">học sinh</span>
-              </div>
-            </div>
-
-            {/* Nút thao tác xuất báo cáo JPEG ngay trên header */}
-            <div className="bg-gradient-to-br from-amber-50/80 to-amber-100/40 p-2.5 rounded-2xl border border-amber-200 flex flex-col justify-center gap-1.5">
-              <button
-                type="button"
-                onClick={exportAbsentReportJPEG}
-                disabled={isExporting}
-                className={`w-full py-1.5 px-2 rounded-xl text-xs font-black uppercase flex items-center justify-center gap-1.5 transition-all shadow-xs cursor-pointer ${
-                  isExporting 
-                    ? 'bg-amber-300 text-amber-900 cursor-not-allowed' 
-                    : 'bg-amber-500 hover:bg-amber-600 text-white active:scale-95'
-                }`}
-                title="Xuất ảnh JPEG danh sách học sinh vắng ngày này"
-              >
-                {isExporting ? (
-                  <span className="animate-spin inline-block h-3 w-3 border-2 border-white border-t-transparent rounded-full"></span>
-                ) : (
-                  <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
-                  </svg>
-                )}
-                <span>Xuất JPEG Vắng</span>
-              </button>
-              
-              <button
-                type="button"
-                onClick={() => setShowPreviewModal(true)}
-                className="w-full py-1 px-2 text-[10px] font-black uppercase text-amber-800 hover:text-amber-950 bg-white/70 hover:bg-white rounded-lg transition-all border border-amber-200/60 flex items-center justify-center gap-1 cursor-pointer"
-              >
-                <span>Xem trước ảnh</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Lọc chế độ: Chỉ hiện HS có lịch học ngày điểm danh (Bật mặc định theo yêu cầu) */}
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-gray-100">
-            <div className="flex items-center gap-2">
-              <label className="relative inline-flex items-center cursor-pointer select-none">
-                <input 
-                  type="checkbox" 
-                  checked={onlyScheduled} 
-                  onChange={(e) => setOnlyScheduled(e.target.checked)}
-                  className="sr-only peer"
-                />
-                <div className="w-9 h-5 bg-gray-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600"></div>
-                <span className="ml-2 text-xs font-black text-gray-800 flex items-center gap-1.5">
-                  Chỉ hiện học sinh có lịch học ngày này
-                  <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-md bg-blue-100 text-blue-800">
-                    {allScheduledStudentsToday.length} HS
-                  </span>
+              </span>
+              {holidayStudentsTodayCount > 0 && (
+                <span className="px-2 py-0.5 rounded-md bg-gray-100 border border-gray-300 text-gray-700 text-[10px] font-bold">
+                  Đã loại {holidayStudentsTodayCount} HS nghỉ
                 </span>
-              </label>
-            </div>
+              )}
+            </p>
+          </div>
 
-            <div className="flex items-center gap-2 text-xs font-bold text-gray-500">
-              <button
-                type="button"
-                onClick={handleMarkAllPresent}
-                className="px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-lg transition-all text-[11px] font-black cursor-pointer border border-emerald-200"
-              >
-                ✓ Cả nhóm có mặt
-              </button>
-              <button
-                type="button"
-                onClick={handleMarkAllAbsent}
-                className="px-2.5 py-1 bg-red-50 hover:bg-red-100 text-red-700 rounded-lg transition-all text-[11px] font-black cursor-pointer border border-red-200"
-              >
-                ✕ Cả nhóm vắng
-              </button>
-            </div>
+          {/* Điều hướng ngày - gọn 1 hàng trên mobile */}
+          <div className="flex items-center gap-1.5 w-full md:w-auto shrink-0">
+            <button
+              type="button"
+              onClick={() => changeDateByOffset(-1)}
+              className="w-10 h-10 flex items-center justify-center bg-slate-100 hover:bg-slate-200 text-gray-700 rounded-xl text-xs font-black transition-all active:scale-95 cursor-pointer shrink-0 touch-manipulation"
+              title="Ngày hôm trước"
+            >
+              ◀
+            </button>
+            <input 
+              type="date" 
+              value={attendanceDate}
+              onChange={(e) => setAttendanceDate(e.target.value)}
+              className="flex-1 md:flex-initial md:w-40 min-w-0 min-h-[40px] bg-blue-50/70 border border-blue-200 text-xs sm:text-sm font-black text-blue-900 focus:ring-2 focus:ring-blue-500 outline-none rounded-xl px-2.5 sm:px-3 py-1.5 cursor-pointer text-center"
+            />
+            <button
+              type="button"
+              onClick={() => changeDateByOffset(1)}
+              className="w-10 h-10 flex items-center justify-center bg-slate-100 hover:bg-slate-200 text-gray-700 rounded-xl text-xs font-black transition-all active:scale-95 cursor-pointer shrink-0 touch-manipulation"
+              title="Ngày hôm sau"
+            >
+              ▶
+            </button>
+            <button
+              type="button"
+              onClick={() => setAttendanceDate(cleanDateStr(new Date()))}
+              className="min-h-[40px] px-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-black transition-all shadow-xs active:scale-95 cursor-pointer whitespace-nowrap shrink-0 touch-manipulation"
+            >
+              Hôm nay
+            </button>
           </div>
         </div>
-      </div>
 
-      {/* THANH CHỌN THEO NHÓM (Tabs / Pills) */}
-      <div className="bg-white p-3 rounded-2xl shadow-sm border border-blue-50">
-        <div className="flex items-center justify-between mb-2">
-          <span className="text-[11px] font-black text-gray-500 uppercase tracking-wider flex items-center gap-1.5">
-            <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5 text-blue-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
-            </svg>
-            Chọn Nhóm điểm danh
-          </span>
-          <span className="text-[10px] font-bold text-gray-400">
-            Hiển thị: {filteredStudents.length} học sinh
-          </span>
+        {/* Hàng 2: 3 thẻ KPI cân đối + cặp nút Xuất ảnh JPEG */}
+        <div className="flex flex-col lg:flex-row gap-2.5 sm:gap-3 items-stretch">
+          <div className="grid grid-cols-3 gap-2 sm:gap-3 flex-1">
+            <div className="bg-blue-50/80 p-2.5 sm:p-3.5 rounded-2xl border border-blue-100 flex flex-col justify-center">
+              <span className="text-[9.5px] sm:text-[10px] font-black text-blue-600 uppercase leading-tight">Có lịch học</span>
+              <div className="flex items-baseline gap-1 mt-1">
+                <span className="text-lg sm:text-2xl font-black text-blue-950 leading-none">{systemStats.totalScheduled}</span>
+                <span className="text-[10px] sm:text-xs font-bold text-gray-400">/{systemStats.totalInGroup}</span>
+              </div>
+            </div>
+
+            <div className="bg-emerald-50/80 p-2.5 sm:p-3.5 rounded-2xl border border-emerald-100 flex flex-col justify-center">
+              <span className="text-[9.5px] sm:text-[10px] font-black text-emerald-600 uppercase leading-tight">Có mặt</span>
+              <div className="flex items-baseline gap-1 mt-1">
+                <span className="text-lg sm:text-2xl font-black text-emerald-800 leading-none">{systemStats.presentCount}</span>
+                <span className="text-[10px] sm:text-xs font-bold text-emerald-600">{systemStats.presentRate}%</span>
+              </div>
+            </div>
+
+            <div className="bg-red-50/80 p-2.5 sm:p-3.5 rounded-2xl border border-red-100 flex flex-col justify-center">
+              <span className="text-[9.5px] sm:text-[10px] font-black text-red-600 uppercase leading-tight">Vắng mặt</span>
+              <div className="flex items-baseline gap-1 mt-1">
+                <span className="text-lg sm:text-2xl font-black text-red-800 leading-none">{systemStats.absentCount}</span>
+                <span className="text-[10px] sm:text-xs font-bold text-red-500">HS</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 lg:flex lg:flex-col gap-2 lg:w-44 shrink-0">
+            <button
+              type="button"
+              onClick={exportAbsentReportJPEG}
+              disabled={isExporting}
+              className={`min-h-[42px] py-2 px-3 rounded-xl text-xs font-black uppercase flex items-center justify-center gap-1.5 transition-all shadow-xs cursor-pointer touch-manipulation ${
+                isExporting 
+                  ? 'bg-amber-300 text-amber-900 cursor-not-allowed' 
+                  : 'bg-amber-500 hover:bg-amber-600 text-white active:scale-95'
+              }`}
+              title="Xuất ảnh JPEG danh sách học sinh vắng ngày này"
+            >
+              {isExporting ? (
+                <span className="animate-spin inline-block h-3.5 w-3.5 border-2 border-white border-t-transparent rounded-full"></span>
+              ) : (
+                <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
+                </svg>
+              )}
+              <span className="whitespace-nowrap">Xuất JPEG</span>
+            </button>
+            
+            <button
+              type="button"
+              onClick={() => setShowPreviewModal(true)}
+              className="min-h-[42px] lg:min-h-[36px] py-2 px-3 text-[11px] font-black uppercase text-amber-800 hover:text-amber-950 bg-amber-50 hover:bg-amber-100 rounded-xl transition-all border border-amber-200 flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 touch-manipulation whitespace-nowrap"
+            >
+              <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+              </svg>
+              <span>Xem trước</span>
+            </button>
+          </div>
         </div>
 
-        <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-thin">
-          <button
-            type="button"
-            onClick={() => setFilterKhoi('')}
-            className={`px-3.5 py-2 rounded-xl text-xs font-black whitespace-nowrap transition-all cursor-pointer flex items-center gap-1.5 ${
-              filterKhoi === ''
-                ? 'bg-blue-600 text-white shadow-md shadow-blue-200'
-                : 'bg-slate-100 hover:bg-slate-200 text-gray-700'
-            }`}
-          >
-            <span>Tất cả các nhóm</span>
-            <span className={`text-[10px] px-1.5 py-0.2 rounded-md ${filterKhoi === '' ? 'bg-blue-800 text-white' : 'bg-gray-200 text-gray-700'}`}>
-              {allScheduledStudentsToday.length}
+        {/* Hàng 3: Công tắc lọc lịch học + Nút đánh dấu nhanh cả nhóm */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-3 border-t border-gray-100">
+          <label className="relative inline-flex items-center cursor-pointer select-none min-h-[36px] touch-manipulation">
+            <input 
+              type="checkbox" 
+              checked={onlyScheduled} 
+              onChange={(e) => setOnlyScheduled(e.target.checked)}
+              className="sr-only peer"
+            />
+            <div className="relative w-10 h-5 bg-gray-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-5 peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600 shrink-0"></div>
+            <span className="ml-2.5 text-xs font-black text-gray-800 flex items-center gap-1.5">
+              <span>Chỉ hiện HS có lịch hôm nay</span>
+              <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-md bg-blue-100 text-blue-800">
+                {allScheduledStudentsToday.length}
+              </span>
             </span>
-          </button>
+          </label>
 
-          {activeGradesForFilter.map((grade) => {
-            const stats = groupsStatsMap.get(grade);
-            const isSelected = filterKhoi === grade;
-            const scheduledCount = stats?.totalScheduled || 0;
-            const absentCount = stats?.absentCount || 0;
-
-            return (
-              <button
-                key={grade}
-                type="button"
-                onClick={() => setFilterKhoi(grade)}
-                className={`px-3 py-2 rounded-xl text-xs font-black whitespace-nowrap transition-all cursor-pointer flex items-center gap-1.5 ${
-                  isSelected
-                    ? 'bg-blue-600 text-white shadow-md shadow-blue-200'
-                    : 'bg-slate-50 hover:bg-slate-100 text-gray-700 border border-gray-100'
-                }`}
-              >
-                <span>{grade.startsWith('Nhóm') ? grade : `Nhóm ${grade}`}</span>
-                <span className={`text-[10px] px-1.5 py-0.2 rounded-md font-bold ${
-                  isSelected 
-                    ? 'bg-blue-800 text-white' 
-                    : scheduledCount > 0 ? 'bg-blue-100 text-blue-800' : 'bg-gray-100 text-gray-400'
-                }`}>
-                  {scheduledCount} HS
-                </span>
-                {absentCount > 0 && (
-                  <span className={`text-[9px] font-black px-1.5 py-0.2 rounded-md ${isSelected ? 'bg-red-500 text-white' : 'bg-red-100 text-red-700'}`}>
-                    {absentCount} vắng
-                  </span>
-                )}
-              </button>
-            );
-          })}
+          <div className="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto">
+            <button
+              type="button"
+              onClick={handleMarkAllPresent}
+              className="min-h-[40px] sm:min-h-[36px] px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-xl transition-all text-[11px] font-black cursor-pointer border border-emerald-200 active:scale-95 touch-manipulation whitespace-nowrap"
+            >
+              ✓ Cả nhóm có mặt
+            </button>
+            <button
+              type="button"
+              onClick={handleMarkAllAbsent}
+              className="min-h-[40px] sm:min-h-[36px] px-3 py-1.5 bg-red-50 hover:bg-red-100 text-red-700 rounded-xl transition-all text-[11px] font-black cursor-pointer border border-red-200 active:scale-95 touch-manipulation whitespace-nowrap"
+            >
+              ✕ Cả nhóm vắng
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* TÌM KIẾM HỌC SINH */}
-      <div className="relative">
-        <span className="absolute inset-y-0 left-0 flex items-center pl-3.5 text-gray-400 pointer-events-none">
-          <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-          </svg>
-        </span>
-        <input 
-          type="text" 
-          placeholder="Tìm học sinh theo tên, SĐT, lớp (có hoặc không dấu)..."
-          value={searchTerm}
-          onChange={(e) => setSearchTerm(e.target.value)}
-          className="w-full pl-10 pr-9 py-3 bg-white border border-gray-100 rounded-2xl focus:ring-2 focus:ring-blue-500 outline-none text-xs font-bold text-gray-800 shadow-sm"
-        />
-        {searchTerm && (
-          <button
-            type="button"
-            onClick={() => setSearchTerm('')}
-            className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-gray-400 hover:text-gray-700 font-bold text-xs cursor-pointer"
-            title="Xoá tìm kiếm"
-          >
-            ✕
-          </button>
-        )}
+      {/* BỘ LỌC NHÓM & TÌM KIẾM GỌN TRONG 1 KHUNG */}
+      <div className="bg-white p-3.5 sm:p-4 rounded-2xl shadow-sm border border-gray-200/80 space-y-3">
+        {/* Thanh tìm kiếm */}
+        <div className="relative">
+          <span className="absolute inset-y-0 left-0 flex items-center pl-3.5 text-gray-400 pointer-events-none">
+            <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+            </svg>
+          </span>
+          <input 
+            type="text" 
+            placeholder="Tìm học sinh theo tên, SĐT, lớp..."
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            className="w-full min-h-[44px] pl-10 pr-10 py-2.5 bg-slate-50 border border-gray-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none text-xs sm:text-sm font-bold text-gray-800 transition-colors"
+          />
+          {searchTerm && (
+            <button
+              type="button"
+              onClick={() => setSearchTerm('')}
+              className="absolute inset-y-0 right-0 w-10 flex items-center justify-center text-gray-400 hover:text-gray-700 font-bold text-sm cursor-pointer touch-manipulation"
+              title="Xóa tìm kiếm"
+            >
+              ✕
+            </button>
+          )}
+        </div>
+
+        {/* Chọn nhóm điểm danh */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-black text-gray-500 uppercase tracking-wider flex items-center gap-1.5">
+              <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5 text-blue-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
+              </svg>
+              Nhóm điểm danh
+            </span>
+            <span className="text-[11px] font-bold text-gray-500">
+              Hiển thị: <span className="text-blue-700 font-black">{filteredStudents.length} HS</span>
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-thin -mx-0.5 px-0.5">
+            <button
+              type="button"
+              onClick={() => setFilterKhoi('')}
+              className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-black whitespace-nowrap transition-all cursor-pointer flex items-center gap-1.5 shrink-0 touch-manipulation ${
+                filterKhoi === ''
+                  ? 'bg-blue-600 text-white shadow-sm'
+                  : 'bg-slate-100 hover:bg-slate-200 text-gray-700 border border-gray-200/70'
+              }`}
+            >
+              <span>Tất cả</span>
+              <span className={`text-[10px] px-1.5 py-0.5 rounded-md ${filterKhoi === '' ? 'bg-blue-800 text-white' : 'bg-white text-gray-700'}`}>
+                {allScheduledStudentsToday.length}
+              </span>
+            </button>
+
+            {activeGradesForFilter.map((grade) => {
+              const stats = groupsStatsMap.get(grade);
+              const isSelected = filterKhoi === grade;
+              const scheduledCount = stats?.totalScheduled || 0;
+              const absentCount = stats?.absentCount || 0;
+
+              return (
+                <button
+                  key={grade}
+                  type="button"
+                  onClick={() => setFilterKhoi(grade)}
+                  className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-black whitespace-nowrap transition-all cursor-pointer flex items-center gap-1.5 shrink-0 touch-manipulation ${
+                    isSelected
+                      ? 'bg-blue-600 text-white shadow-sm'
+                      : 'bg-slate-50 hover:bg-slate-100 text-gray-700 border border-gray-200/70'
+                  }`}
+                >
+                  <span>{grade.startsWith('Nhóm') ? grade : `Nhóm ${grade}`}</span>
+                  <span className={`text-[10px] px-1.5 py-0.5 rounded-md font-bold ${
+                    isSelected 
+                      ? 'bg-blue-800 text-white' 
+                      : scheduledCount > 0 ? 'bg-blue-100 text-blue-800' : 'bg-gray-200/70 text-gray-500'
+                  }`}>
+                    {scheduledCount}
+                  </span>
+                  {absentCount > 0 && (
+                    <span className={`text-[9px] font-black px-1.5 py-0.5 rounded-md ${isSelected ? 'bg-red-500 text-white' : 'bg-red-100 text-red-700'}`}>
+                      {absentCount} vắng
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
       </div>
 
       {/* DANH SÁCH HỌC SINH ĐIỂM DANH */}
       {filteredStudents.length === 0 ? (
-        <div className="bg-white p-10 rounded-2xl border border-dashed border-gray-200 text-center space-y-3">
+        <div className="bg-white p-8 sm:p-10 rounded-2xl border border-dashed border-gray-200 text-center space-y-3">
           <div className="w-12 h-12 rounded-full bg-blue-50 text-blue-600 mx-auto flex items-center justify-center font-black text-xl">
             📅
           </div>
@@ -623,15 +660,15 @@ const Attendance: React.FC<AttendanceProps> = ({ students, onRefresh }) => {
           </h3>
           <p className="text-xs text-gray-500 max-w-md mx-auto">
             {onlyScheduled 
-              ? 'Hôm nay không có lịch học dự kiến cho nhóm được chọn. Bạn có thể chọn ngày khác hoặc chuyển sang chế độ "Hiện tất cả học sinh".' 
+              ? 'Hôm nay không có lịch học dự kiến cho nhóm được chọn. Bạn có thể chọn ngày khác hoặc chuyển sang chế độ hiện tất cả học sinh.' 
               : 'Thử kiểm tra lại từ khóa tìm kiếm hoặc bộ lọc nhóm.'}
           </p>
-          <div className="flex items-center justify-center gap-2 pt-2">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-2 pt-2">
             {onlyScheduled && (
               <button
                 type="button"
                 onClick={() => setOnlyScheduled(false)}
-                className="px-4 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold text-xs rounded-xl transition-all cursor-pointer"
+                className="min-h-[42px] px-4 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold text-xs rounded-xl transition-all cursor-pointer border border-blue-200 touch-manipulation"
               >
                 Hiển thị tất cả học sinh ({students.length})
               </button>
@@ -639,14 +676,14 @@ const Attendance: React.FC<AttendanceProps> = ({ students, onRefresh }) => {
             <button
               type="button"
               onClick={() => setAttendanceDate(cleanDateStr(new Date()))}
-              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl transition-all cursor-pointer"
+              className="min-h-[42px] px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl transition-all cursor-pointer touch-manipulation"
             >
               Chọn ngày hôm nay
             </button>
           </div>
         </div>
       ) : (
-        <div className="space-y-6">
+        <div className="space-y-5">
           {/* Nếu chọn Tất cả các nhóm: Hiển thị phân tách từng nhóm */}
           {filterKhoi === '' ? (
             Object.keys(groupedStudents).map(groupName => {
@@ -654,24 +691,24 @@ const Attendance: React.FC<AttendanceProps> = ({ students, onRefresh }) => {
               const groupAbsentCount = studentsInThisGroup.filter(s => s.rowIndex && selectedIds.has(s.rowIndex)).length;
 
               return (
-                <div key={groupName} className="space-y-2">
-                  <div className="flex items-center justify-between px-1">
-                    <div className="flex items-center gap-2">
-                      <span className="w-2 h-2 rounded-full bg-blue-600"></span>
-                      <h3 className="text-xs font-black text-blue-900 uppercase">
+                <div key={groupName} className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 px-1">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="w-2 h-2 rounded-full bg-blue-600 shrink-0"></span>
+                      <h3 className="text-xs font-black text-blue-900 uppercase truncate">
                         {groupName.startsWith('Nhóm') ? groupName : `Nhóm ${groupName}`}
                       </h3>
-                      <span className="text-[10px] font-bold text-gray-500 bg-gray-100 px-2 py-0.5 rounded-full">
-                        {studentsInThisGroup.length} học sinh
+                      <span className="text-[10px] font-bold text-gray-500 bg-gray-100 px-2 py-0.5 rounded-full shrink-0">
+                        {studentsInThisGroup.length} HS
                       </span>
                     </div>
 
                     {groupAbsentCount > 0 ? (
-                      <span className="text-[10px] font-black text-red-600 bg-red-50 px-2 py-0.5 rounded-md border border-red-100">
-                        {groupAbsentCount} vắng mặt
+                      <span className="text-[10px] font-black text-red-600 bg-red-50 px-2 py-0.5 rounded-md border border-red-100 shrink-0">
+                        {groupAbsentCount} vắng
                       </span>
                     ) : (
-                      <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-100">
+                      <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-100 shrink-0">
                         ✓ Đầy đủ
                       </span>
                     )}
@@ -693,52 +730,63 @@ const Attendance: React.FC<AttendanceProps> = ({ students, onRefresh }) => {
       )}
 
       {/* THANH THAO TÁC CỐ ĐỊNH PHÍA DƯỚI (LƯU & XUẤT ẢNH) */}
-      <div className="fixed bottom-5 left-1/2 -translate-x-1/2 w-full max-w-md px-4 z-[60] flex items-center gap-2">
-        <button
-          type="button"
-          onClick={handleSaveAttendance}
-          disabled={saving}
-          className={`flex-1 py-3.5 px-4 rounded-2xl font-black shadow-2xl transition-all active:scale-95 flex items-center justify-center gap-2 ${
-            !saving 
-              ? 'bg-blue-700 hover:bg-blue-800 text-white cursor-pointer' 
-              : 'bg-blue-500 text-white cursor-not-allowed opacity-90'
-          }`}
-        >
-          {saving ? (
-            <div className="flex items-center gap-2">
-              <div className="animate-spin rounded-full h-4 w-4 border-2 border-white border-t-transparent"></div>
-              <span className="text-xs uppercase">
-                {saveProgress 
-                  ? `ĐANG LƯU (${saveProgress.current}/${saveProgress.total})...` 
-                  : 'ĐANG LƯU ĐIỂM DANH...'}
-              </span>
-            </div>
-          ) : (
-            <>
-              <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M8 7H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-3m-1 4l-3 3m0 0l-3-3m3 3V4" />
-              </svg>
-              <span className="text-xs uppercase">LƯU ĐIỂM DANH ({selectedIds.size} VẮNG)</span>
-            </>
-          )}
-        </button>
+      <div className="fixed bottom-3 left-3 right-3 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 sm:w-full sm:max-w-lg z-[60]">
+        <div className="bg-white/95 backdrop-blur-md p-2 rounded-2xl shadow-2xl border border-gray-200/90 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleSaveAttendance}
+            disabled={saving}
+            className={`flex-1 min-h-[48px] py-3 px-4 rounded-xl font-black transition-all active:scale-95 flex items-center justify-center gap-2 touch-manipulation ${
+              !saving 
+                ? pendingChangeCount > 0
+                  ? 'bg-blue-700 hover:bg-blue-800 text-white shadow-md cursor-pointer'
+                  : 'bg-blue-600 hover:bg-blue-700 text-white cursor-pointer'
+                : 'bg-blue-500 text-white cursor-not-allowed opacity-90'
+            }`}
+          >
+            {saving ? (
+              <div className="flex items-center gap-2">
+                <div className="animate-spin rounded-full h-4 w-4 border-2 border-white border-t-transparent"></div>
+                <span className="text-xs uppercase">
+                  {saveProgress 
+                    ? `ĐANG LƯU (${saveProgress.current}/${saveProgress.total})...` 
+                    : 'ĐANG LƯU...'}
+                </span>
+              </div>
+            ) : (
+              <>
+                <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.8} d="M8 7H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-3m-1 4l-3 3m0 0l-3-3m3 3V4" />
+                </svg>
+                <span className="text-xs uppercase whitespace-nowrap">
+                  LƯU ĐIỂM DANH ({selectedIds.size} VẮNG)
+                </span>
+                {pendingChangeCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-md bg-amber-400 text-slate-900 text-[10px] font-black leading-none">
+                    {pendingChangeCount} mới
+                  </span>
+                )}
+              </>
+            )}
+          </button>
 
-        <button
-          type="button"
-          onClick={exportAbsentReportJPEG}
-          disabled={isExporting}
-          className="py-3.5 px-4 bg-amber-500 hover:bg-amber-600 active:scale-95 text-white rounded-2xl font-black shadow-2xl transition-all flex items-center justify-center gap-1.5 cursor-pointer"
-          title="Xuất ảnh JPEG danh sách học sinh vắng"
-        >
-          {isExporting ? (
-            <div className="animate-spin rounded-full h-4 w-4 border-2 border-white border-t-transparent"></div>
-          ) : (
-            <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
-            </svg>
-          )}
-          <span className="text-xs uppercase hidden sm:inline">Ảnh JPEG</span>
-        </button>
+          <button
+            type="button"
+            onClick={exportAbsentReportJPEG}
+            disabled={isExporting}
+            className="min-h-[48px] py-3 px-3.5 sm:px-4 bg-amber-500 hover:bg-amber-600 active:scale-95 text-white rounded-xl font-black shadow-sm transition-all flex items-center justify-center gap-1.5 cursor-pointer shrink-0 touch-manipulation"
+            title="Xuất ảnh JPEG danh sách học sinh vắng"
+          >
+            {isExporting ? (
+              <div className="animate-spin rounded-full h-4 w-4 border-2 border-white border-t-transparent"></div>
+            ) : (
+              <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
+              </svg>
+            )}
+            <span className="text-xs uppercase">JPEG</span>
+          </button>
+        </div>
       </div>
 
       {/* ========================================================================= */}
@@ -1026,8 +1074,8 @@ const Attendance: React.FC<AttendanceProps> = ({ students, onRefresh }) => {
                     ✓ Không có học sinh nào vắng mặt trong buổi học ngày hôm nay!
                   </div>
                 ) : (
-                  <div className="border border-gray-100 rounded-xl overflow-hidden">
-                    <table className="w-full text-left">
+                  <div className="border border-gray-200 rounded-xl overflow-x-auto">
+                    <table className="w-full text-left min-w-[460px]">
                       <thead className="bg-slate-100 text-gray-700 text-[10px] font-black uppercase">
                         <tr>
                           <th className="p-2 text-center w-8">#</th>
@@ -1079,11 +1127,11 @@ const Attendance: React.FC<AttendanceProps> = ({ students, onRefresh }) => {
             </div>
 
             {/* Modal Footer */}
-            <div className="p-4 bg-slate-50 border-t border-gray-100 flex items-center justify-end gap-2">
+            <div className="p-3.5 sm:p-4 bg-slate-50 border-t border-gray-100 grid grid-cols-2 sm:flex items-center justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setShowPreviewModal(false)}
-                className="px-4 py-2.5 bg-white hover:bg-gray-100 text-gray-700 font-bold rounded-xl text-xs transition-all border border-gray-200 cursor-pointer"
+                className="min-h-[44px] px-4 py-2.5 bg-white hover:bg-gray-100 text-gray-700 font-bold rounded-xl text-xs transition-all border border-gray-200 cursor-pointer touch-manipulation"
               >
                 Đóng
               </button>
@@ -1094,12 +1142,12 @@ const Attendance: React.FC<AttendanceProps> = ({ students, onRefresh }) => {
                   exportAbsentReportJPEG();
                 }}
                 disabled={isExporting}
-                className="px-5 py-2.5 bg-amber-500 hover:bg-amber-600 text-white font-black rounded-xl text-xs transition-all shadow-md flex items-center gap-2 cursor-pointer"
+                className="min-h-[44px] px-4 sm:px-5 py-2.5 bg-amber-500 hover:bg-amber-600 text-white font-black rounded-xl text-xs transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer touch-manipulation"
               >
-                <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
                 </svg>
-                <span>Tải ảnh JPEG về máy</span>
+                <span className="whitespace-nowrap">Tải ảnh JPEG</span>
               </button>
             </div>
           </div>
@@ -1124,26 +1172,29 @@ const Attendance: React.FC<AttendanceProps> = ({ students, onRefresh }) => {
     const dbAbsencesClean = (student['ĐIỂM DANH HS'] || '').split(' ').filter(d => d).map(d => cleanDateStr(d));
     const wasAbsentInDB = dbAbsencesClean.includes(attendanceDate);
     const hasScheduled = hasScheduleOnDate(student, attendanceDate);
+    const isHoliday = hasHolidayOnDate(student, attendanceDate);
 
     return (
       <div 
         key={student.rowIndex}
         onClick={() => toggleStudent(student.rowIndex!)}
-        className={`relative p-3 rounded-2xl border-2 transition-all cursor-pointer select-none flex items-center gap-3 ${
+        className={`relative min-h-[68px] p-3 sm:p-3.5 rounded-2xl border-2 transition-all cursor-pointer select-none flex items-center gap-3 active:scale-[0.99] touch-manipulation ${
           isSelected 
           ? 'bg-red-50/90 border-red-500 shadow-sm ring-2 ring-red-100' 
-          : 'bg-white border-white hover:border-blue-100 shadow-sm'
+          : isHoliday
+          ? 'bg-gray-50 border-gray-200 hover:border-gray-300 shadow-sm'
+          : 'bg-white border-gray-100 hover:border-blue-200 shadow-sm'
         }`}
       >
-        <div className={`flex-shrink-0 w-9 h-9 rounded-xl flex items-center justify-center transition-all ${
-          isSelected ? 'bg-red-600 text-white shadow-sm' : 'bg-blue-50 text-blue-600'
+        <div className={`flex-shrink-0 w-10 h-10 rounded-xl flex items-center justify-center transition-all ${
+          isSelected ? 'bg-red-600 text-white shadow-sm' : isHoliday ? 'bg-gray-500 text-white' : 'bg-blue-50 text-blue-700'
         }`}>
           {isSelected ? (
             <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
               <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
             </svg>
           ) : (
-            <span className="text-[10px] font-black">
+            <span className="text-[10px] font-black leading-none text-center px-0.5">
               {String(student['KHỐI']).startsWith('Nhóm') ? student['KHỐI'].replace(/^Nhóm\s*/i, 'N') : `N${student['KHỐI']}`}
             </span>
           )}
@@ -1151,21 +1202,28 @@ const Attendance: React.FC<AttendanceProps> = ({ students, onRefresh }) => {
 
         <div className="flex-grow min-w-0">
           <div className="flex items-center gap-1.5">
-            <h4 className={`text-xs font-black truncate ${isSelected ? 'text-red-950' : 'text-gray-900'}`}>
+            <h4 className={`text-[13px] sm:text-xs font-black truncate ${isSelected ? 'text-red-950' : 'text-gray-900'}`}>
               {student['HỌ TÊN HS']}
             </h4>
             {hasScheduled && (
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 flex-shrink-0" title="Có lịch học hôm nay"></span>
             )}
+            {isHoliday && (
+              <span className="px-1.5 py-0.5 rounded bg-gray-200 text-gray-700 text-[9px] font-black uppercase flex-shrink-0">
+                Nghỉ
+              </span>
+            )}
           </div>
           
           <div className="flex flex-wrap items-center gap-1.5 mt-1">
-            <span className="text-[9px] font-bold text-blue-600 bg-blue-50 px-1.5 py-0.5 rounded-md uppercase">
+            <span className="text-[9.5px] font-bold text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded-md uppercase">
               {String(student['KHỐI']).startsWith('Nhóm') ? student['KHỐI'] : `Nhóm ${student['KHỐI']}`}
             </span>
-            <span className="text-[9px] font-semibold text-gray-400">
-              Lớp {student['TÊN LỚP']}
-            </span>
+            {student['TÊN LỚP'] && (
+              <span className="text-[9.5px] font-semibold text-gray-500">
+                Lớp {student['TÊN LỚP']}
+              </span>
+            )}
             {(() => {
               const phone1 = formatVNPhone(student['SỐ ĐIỆN THOẠI 1']);
               const phone2 = formatVNPhone(student['SỐ ĐIỆN THOẠI 2']);
@@ -1176,7 +1234,7 @@ const Attendance: React.FC<AttendanceProps> = ({ students, onRefresh }) => {
                   <a
                     href={`tel:${primaryPhone}`}
                     onClick={(e) => e.stopPropagation()}
-                    className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 active:scale-95 px-2 py-0.5 rounded-md border border-emerald-200/80 transition-all"
+                    className="inline-flex items-center gap-1 min-h-[24px] text-[10px] font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 active:scale-95 px-2 py-0.5 rounded-md border border-emerald-200/80 transition-all"
                     title="Nhấn để gọi điện cho phụ huynh"
                   >
                     <svg xmlns="http://www.w3.org/2000/svg" className="h-3 w-3 text-emerald-600 flex-shrink-0" viewBox="0 0 20 20" fill="currentColor">
@@ -1188,7 +1246,7 @@ const Attendance: React.FC<AttendanceProps> = ({ students, onRefresh }) => {
                     <a
                       href={`tel:${phone2}`}
                       onClick={(e) => e.stopPropagation()}
-                      className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50/70 hover:bg-emerald-100 active:scale-95 px-1.5 py-0.5 rounded-md border border-emerald-200/70 transition-all"
+                      className="inline-flex items-center gap-1 min-h-[24px] text-[10px] font-bold text-emerald-700 bg-emerald-50/70 hover:bg-emerald-100 active:scale-95 px-1.5 py-0.5 rounded-md border border-emerald-200/70 transition-all"
                       title="Gọi SĐT phụ huynh 2"
                     >
                       <span>{phone2}</span>
@@ -1202,17 +1260,17 @@ const Attendance: React.FC<AttendanceProps> = ({ students, onRefresh }) => {
 
         {/* Trạng thái vắng */}
         {wasAbsentInDB && !isSelected && (
-          <span className="text-[8px] font-black text-orange-600 uppercase bg-orange-50 px-1.5 py-0.5 rounded border border-orange-200">
+          <span className="shrink-0 whitespace-nowrap text-[9px] font-black text-orange-700 uppercase bg-orange-50 px-2 py-1 rounded-lg border border-orange-200">
             Bỏ vắng?
           </span>
         )}
         {isSelected && !wasAbsentInDB && (
-          <span className="text-[8px] font-black text-red-600 uppercase bg-white px-1.5 py-0.5 rounded border border-red-200 shadow-2xs">
+          <span className="shrink-0 whitespace-nowrap text-[9px] font-black text-red-600 uppercase bg-white px-2 py-1 rounded-lg border border-red-200 shadow-2xs">
             Mới chọn
           </span>
         )}
         {isSelected && wasAbsentInDB && (
-          <span className="text-[8px] font-black text-red-500 uppercase opacity-60">
+          <span className="shrink-0 whitespace-nowrap text-[9px] font-black text-red-500 uppercase bg-red-100/60 px-2 py-1 rounded-lg">
             Đã vắng
           </span>
         )}

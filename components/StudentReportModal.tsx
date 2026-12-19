@@ -4,19 +4,13 @@ import { Student, ModelMode } from '../types';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell } from 'recharts';
 import { X, FileBarChart, Download } from 'lucide-react';
 import html2canvas from 'html2canvas';
+import { analyzeStudentTuition, formatSessionTagsCompact, isSessionFeeTag, parseScheduleEntries, cleanDateStr } from '../utils';
 
 interface StudentReportModalProps {
   student: Student;
   onClose: () => void;
   modelMode: ModelMode;
 }
-
-const cleanDateStr = (val: any): string => {
-  if (!val) return '';
-  const dateObj = new Date(val);
-  if (isNaN(dateObj.getTime())) return String(val).split(/[T ]/)[0];
-  return dateObj.toLocaleDateString('en-CA');
-};
 
 const formatDateVN = (dateStr: string) => {
   if (!dateStr) return '';
@@ -36,9 +30,14 @@ const StudentReportModal: React.FC<StudentReportModalProps> = ({ student, onClos
   const nowStr = cleanDateStr(today);
 
   const stats = useMemo(() => {
-    const fees = (student['ĐÓNG HỌC PHÍ'] || '').split(' ').filter(f => f);
-    const schedule = (student['LỊCH HỌC'] || '').split(' ').filter(d => d).map(d => cleanDateStr(d));
-    const absences = (student['ĐIỂM DANH HS'] || '').split(' ').filter(d => d).map(d => cleanDateStr(d)).sort();
+    const { studyDates: schedule, holidayDates } = parseScheduleEntries(student['LỊCH HỌC']);
+    const holidaySet = new Set(holidayDates);
+    const absences = (student['ĐIỂM DANH HS'] || '')
+      .split(' ')
+      .filter(d => d)
+      .map(d => cleanDateStr(d))
+      .filter(d => d && !holidaySet.has(d))
+      .sort();
     
     const attendedCount = schedule.filter(d => d <= nowStr).length;
     const totalExpectedSessions = schedule.length;
@@ -102,20 +101,24 @@ const StudentReportModal: React.FC<StudentReportModalProps> = ({ student, onClos
         return requiredMonths;
     };
 
+    const tuition = analyzeStudentTuition(student, today);
     const endDate = schedule.length > 0 ? schedule[schedule.length - 1] : '';
     const isFinished = endDate && cleanDateStr(today) > endDate;
-    const required = getRequiredMonths(student['NGÀY BẮT ĐẦU'], endDate);
-    const unpaidMonths = required.filter(m => !fees.includes(m));
+    const displayPaidTags = [
+      ...tuition.allTags.filter(t => !isSessionFeeTag(t)),
+      ...formatSessionTagsCompact(tuition.sessionTags)
+    ];
 
     return {
       totalExpectedSessions,
       attendedCount,
       absencesCount: absences.length,
       absenceDates: absences,
-      paidCount: fees.length,
-      paidMonths: fees,
-      unpaidCount: unpaidMonths.length,
-      unpaidMonths: unpaidMonths,
+      paidCount: tuition.allTags.length,
+      paidMonths: displayPaidTags,
+      unpaidCount: tuition.unpaidCount,
+      unpaidMonths: tuition.unpaidItems,
+      unpaidLabels: tuition.unpaidLabels,
       isFinished,
       chartData
     };
@@ -244,7 +247,7 @@ const StudentReportModal: React.FC<StudentReportModalProps> = ({ student, onClos
                 <span className="block text-[10px] text-orange-600 font-bold uppercase">NỢ PHÍ</span>
                 <span className="text-xl font-black text-orange-800">{stats.unpaidCount}</span>
                 <p className="text-[7px] text-orange-700 mt-1 leading-tight font-bold">
-                  {stats.unpaidMonths.length > 0 ? stats.unpaidMonths.join(', ') : (stats.isFinished ? 'Đã kết thúc ✓' : 'Hoàn thành ✓')}
+                  {stats.unpaidLabels ? stats.unpaidLabels : (stats.isFinished ? 'Đã kết thúc ✓' : 'Hoàn thành ✓')}
                 </p>
               </div>
             </div>

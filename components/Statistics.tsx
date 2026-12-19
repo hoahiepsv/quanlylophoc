@@ -1,6 +1,14 @@
 import React, { useState, useMemo, useRef } from 'react';
 import { Student } from '../types';
-import { matchStudentSearch } from '../utils';
+import {
+  matchStudentSearch,
+  analyzeStudentTuition,
+  formatSessionTagsCompact,
+  isSessionFeeTag,
+  parseScheduleEntries,
+  cleanDateStr,
+  getRequiredMonthsForStudent
+} from '../utils';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell } from 'recharts';
 import html2canvas from 'html2canvas';
 import { geminiService } from '../services/geminiService';
@@ -26,13 +34,7 @@ interface StatisticsProps {
   students: Student[];
 }
 
-// Hàm chuẩn hoá ngày an toàn để tránh nhảy ngày do múi giờ
-const cleanDateStr = (val: any): string => {
-  if (!val) return '';
-  const dateObj = new Date(val);
-  if (isNaN(dateObj.getTime())) return String(val).split(/[T ]/)[0];
-  return dateObj.toLocaleDateString('en-CA');
-};
+
 
 const Statistics: React.FC<StatisticsProps> = ({ students }) => {
   const [selectedStudentName, setSelectedStudentName] = useState<string>('');
@@ -62,7 +64,7 @@ const Statistics: React.FC<StatisticsProps> = ({ students }) => {
     return clean;
   };
 
-  const getRequiredMonths = (startDateStr: string, endDateStr?: string) => {
+  const getChartMonths = (startDateStr: string, endDateStr?: string) => {
     if (!startDateStr) return [];
     const dateOnly = cleanDateStr(startDateStr);
     const parts = dateOnly.split('-');
@@ -98,21 +100,26 @@ const Statistics: React.FC<StatisticsProps> = ({ students }) => {
   };
 
   const calculateAttended = (student: Student) => {
-    const schedule = (student['LỊCH HỌC'] || '').split(' ').filter(d => d).map(d => cleanDateStr(d));
+    const { studyDates: schedule } = parseScheduleEntries(student['LỊCH HỌC']);
     const nowStr = cleanDateStr(today);
     return schedule.filter(d => d <= nowStr).length;
   };
 
   const calculateAbsences = (student: Student) => {
-    return (student['ĐIỂM DANH HS'] || '').split(' ').filter(d => d).length;
+    const holidaySet = new Set(parseScheduleEntries(student['LỊCH HỌC']).holidayDates);
+    return (student['ĐIỂM DANH HS'] || '')
+      .split(' ')
+      .filter(d => d)
+      .map(d => cleanDateStr(d))
+      .filter(d => d && !holidaySet.has(d)).length;
   };
 
   const calculateProjected = (student: Student) => {
-    return (student['LỊCH HỌC'] || '').split(' ').filter(d => d).length;
+    return parseScheduleEntries(student['LỊCH HỌC']).studyDates.length;
   };
 
   const calculateEndDate = (student: Student) => {
-    const schedule = (student['LỊCH HỌC'] || '').split(' ').filter(d => d).map(d => cleanDateStr(d)).sort();
+    const { studyDates: schedule } = parseScheduleEntries(student['LỊCH HỌC']);
     return schedule.length > 0 ? schedule[schedule.length - 1] : '';
   };
 
@@ -126,13 +133,40 @@ const Statistics: React.FC<StatisticsProps> = ({ students }) => {
     const debtors: { student: Student; unpaidMonths: string[] }[] = [];
 
     filteredStudentsForStats.forEach(s => {
-      const fees = (s['ĐÓNG HỌC PHÍ'] || '').split(' ').filter(f => f);
+      const tuition = analyzeStudentTuition(s, today);
       const endDate = calculateEndDate(s);
-      const required = getRequiredMonths(s['NGÀY BẮT ĐẦU'], endDate);
-      
-      const isPaidThisMonth = fees.includes(currentMonthTag);
-      const missingMonths = required.filter(m => !fees.includes(m));
-      
+      const required = getRequiredMonthsForStudent(s['NGÀY BẮT ĐẦU'], endDate, today);
+
+      if (tuition.primaryMode === 'session') {
+        if (tuition.isUpToDate) {
+          paidThisMonth.push(s);
+        } else {
+          unpaidThisMonth.push(s);
+          debtors.push({
+            student: s,
+            unpaidMonths: [
+              tuition.unpaidItems.length > 4
+                ? `${formatSessionTagsCompact(tuition.unpaidItems).join(', ')} (${tuition.unpaidItems.length} buổi)`
+                : tuition.unpaidItems.join(', ')
+            ]
+          });
+        }
+        return;
+      }
+
+      if (tuition.primaryMode === 'semester') {
+        if (tuition.hasCurrentSemester) {
+          paidThisMonth.push(s);
+        } else {
+          unpaidThisMonth.push(s);
+          debtors.push({ student: s, unpaidMonths: [tuition.currentSemester] });
+        }
+        return;
+      }
+
+      const fees = tuition.allTags;
+      const isPaidThisMonth = fees.includes(currentMonthTag) || fees.includes(`T${currentMonth}`);
+      const missingMonths = tuition.missingMonths;
       const isUnpaidThisMonth = !isPaidThisMonth && required.includes(currentMonthTag);
       const previousDebt = missingMonths.filter(m => m !== currentMonthTag);
 
@@ -142,7 +176,7 @@ const Statistics: React.FC<StatisticsProps> = ({ students }) => {
     });
 
     return { paidThisMonth, unpaidThisMonth, debtors };
-  }, [filteredStudentsForStats, currentMonthTag, today]);
+  }, [filteredStudentsForStats, currentMonthTag, currentMonth, today]);
 
   const filteredStudentsForReport = useMemo(() => {
     return students.filter(s => {
@@ -173,9 +207,16 @@ const Statistics: React.FC<StatisticsProps> = ({ students }) => {
   }, [selectedStudentName, students]);
 
   const getStudentDetailStats = (student: Student) => {
-    const fees = (student['ĐÓNG HỌC PHÍ'] || '').split(' ').filter(f => f);
-    const schedule = (student['LỊCH HỌC'] || '').split(' ').filter(d => d).map(d => cleanDateStr(d));
-    const absences = (student['ĐIỂM DANH HS'] || '').split(' ').filter(d => d).map(d => cleanDateStr(d)).sort();
+    const tuition = analyzeStudentTuition(student, today);
+    const fees = tuition.allTags;
+    const { studyDates: schedule, holidayDates } = parseScheduleEntries(student['LỊCH HỌC']);
+    const holidaySet = new Set(holidayDates);
+    const absences = (student['ĐIỂM DANH HS'] || '')
+      .split(' ')
+      .filter(d => d)
+      .map(d => cleanDateStr(d))
+      .filter(d => d && !holidaySet.has(d))
+      .sort();
     
     const nowStr = cleanDateStr(today);
     const attendedCount = calculateAttended(student);
@@ -186,9 +227,8 @@ const Statistics: React.FC<StatisticsProps> = ({ students }) => {
     
     const totalExpectedSessions = schedule.length;
     const endDate = calculateEndDate(student);
-    const isFinished = endDate && cleanDateStr(today) > endDate;
-    const required = getRequiredMonths(student['NGÀY BẮT ĐẦU'], endDate);
-    const unpaidMonths = required.filter(m => !fees.includes(m));
+    const isFinished = Boolean(endDate && cleanDateStr(today) > endDate);
+    const required = getChartMonths(student['NGÀY BẮT ĐẦU'], endDate);
 
     const monthlyMap: Record<string, number> = {};
     schedule.forEach(dateStr => {
@@ -204,6 +244,11 @@ const Statistics: React.FC<StatisticsProps> = ({ students }) => {
       count: monthlyMap[tag] || 0
     })).slice(-12);
 
+    const displayPaidTags = [
+      ...fees.filter(t => !isSessionFeeTag(t)),
+      ...formatSessionTagsCompact(tuition.sessionTags)
+    ];
+
     return {
       totalSessionsInMonth,
       totalExpectedSessions,
@@ -211,9 +256,9 @@ const Statistics: React.FC<StatisticsProps> = ({ students }) => {
       absencesCount: absences.length,
       absenceDates: absences,
       paidCount: fees.length,
-      paidMonths: fees,
-      unpaidCount: unpaidMonths.length,
-      unpaidLabels: unpaidMonths.join(', '),
+      paidMonths: displayPaidTags,
+      unpaidCount: tuition.unpaidCount,
+      unpaidLabels: tuition.unpaidLabels,
       isFinished,
       chartData
     };
