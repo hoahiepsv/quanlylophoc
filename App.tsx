@@ -8,8 +8,18 @@ import TeacherScheduleComponent from './components/TeacherSchedule';
 import Attendance from './components/Attendance';
 import TuitionManagement from './components/TuitionManagement';
 import StudentReportModal from './components/StudentReportModal';
-import { ExternalLink, Search, X, Trash2, AlertTriangle, Loader2, RefreshCw, LogOut, CheckCircle2, Zap } from 'lucide-react';
-import { removeVietnameseTones, normalizeSearchText, matchStudentSearch } from './utils';
+import { ExternalLink, Search, X, Trash2, AlertTriangle, Loader2, RefreshCw, LogOut, CheckCircle2, Zap, Phone, FileText, Pencil, UserPlus, ArrowUp, ArrowDown, ArrowUpDown } from 'lucide-react';
+import {
+  removeVietnameseTones,
+  normalizeSearchText,
+  matchStudentSearch,
+  analyzeStudentTuition,
+  isSessionFeeTag,
+  isSemesterFeeTag,
+  formatSessionTagsCompact,
+  parseScheduleEntries,
+  cleanDateStr
+} from './utils';
 
 const App: React.FC = () => {
   // Authentication & Settings
@@ -39,9 +49,21 @@ const App: React.FC = () => {
   const [studentToDelete, setStudentToDelete] = useState<Student | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
-  // Filter State for List Tab
+  // Filter & Sort State for List Tab
   const [listFilterGrade, setListFilterGrade] = useState<string>('');
   const [listSearchTerm, setListSearchTerm] = useState<string>('');
+  type ListSortKey = 'default' | 'name' | 'group' | 'phone' | 'startDate' | 'endDate' | 'expected' | 'attended' | 'absent' | 'tuition';
+  const [listSort, setListSort] = useState<{ key: ListSortKey; dir: 'asc' | 'desc' }>({ key: 'default', dir: 'asc' });
+
+  const handleListSort = (key: Exclude<ListSortKey, 'default'>) => {
+    const defaultDir: 'asc' | 'desc' =
+      key === 'expected' || key === 'attended' || key === 'absent' || key === 'tuition' ? 'desc' : 'asc';
+    setListSort(prev => {
+      if (prev.key !== key) return { key, dir: defaultDir };
+      if (prev.dir === defaultDir) return { key, dir: defaultDir === 'asc' ? 'desc' : 'asc' };
+      return { key: 'default', dir: 'asc' };
+    });
+  };
 
   // Filter State for Update Tab
   const [updateSearchTerm, setUpdateSearchTerm] = useState('');
@@ -83,15 +105,20 @@ const App: React.FC = () => {
   };
 
   const calculateStudentStats = (student: Student) => {
-    const schedule = (student['LỊCH HỌC'] || '').split(' ').filter(d => d);
-    const absences = (student['ĐIỂM DANH HS'] || '').split(' ').filter(d => d);
-    const nowStr = new Date().toISOString().split('T')[0];
+    const { studyDates: schedule, holidayDates } = parseScheduleEntries(student['LỊCH HỌC']);
+    const holidaySet = new Set(holidayDates);
+    const absences = (student['ĐIỂM DANH HS'] || '')
+      .split(' ')
+      .filter(d => d)
+      .map(d => cleanDateStr(d))
+      .filter(d => d && !holidaySet.has(d));
+    const nowStr = cleanDateStr(new Date());
     
     const attended = schedule.filter(d => d <= nowStr).length;
     const vắng = absences.length;
     const expected = schedule.length;
     const endDate = schedule.length > 0 ? schedule[schedule.length - 1] : '';
-    const isFinished = endDate && new Date().toISOString().split('T')[0] > endDate;
+    const isFinished = Boolean(endDate && nowStr > endDate);
     
     return { attended, vắng, expected, endDate, isFinished };
   };
@@ -388,7 +415,7 @@ const App: React.FC = () => {
   }, [students]);
 
   const filteredStudents = useMemo(() => {
-    return sortedStudents.filter(s => {
+    const list = sortedStudents.filter(s => {
       // Lọc theo nhóm nếu có chọn
       const matchGrade = !listFilterGrade || String(s['KHỐI']) === listFilterGrade;
       if (!matchGrade) return false;
@@ -396,7 +423,94 @@ const App: React.FC = () => {
       // Tìm kiếm không phân biệt hoa/thường, không phân biệt có dấu tiếng Việt (tên, sđt, lớp, nhóm)
       return matchStudentSearch(s, listSearchTerm);
     });
-  }, [sortedStudents, listFilterGrade, listSearchTerm]);
+
+    if (listSort.key === 'default') return list;
+
+    const factor = listSort.dir === 'asc' ? 1 : -1;
+    const getLastName = (fullName: string) => {
+      const parts = fullName.trim().split(/\s+/).filter(Boolean);
+      return parts[parts.length - 1] || '';
+    };
+    const compareNames = (a: Student, b: Student) => {
+      const nameA = String(a['HỌ TÊN HS'] ?? '').trim();
+      const nameB = String(b['HỌ TÊN HS'] ?? '').trim();
+      const cmpLast = getLastName(nameA).localeCompare(getLastName(nameB), 'vi');
+      if (cmpLast !== 0) return cmpLast;
+      return nameA.localeCompare(nameB, 'vi');
+    };
+    const compareNullableStr = (a: string, b: string) => {
+      if (!a && !b) return 0;
+      if (!a) return 1;
+      if (!b) return -1;
+      return a.localeCompare(b, 'vi', { numeric: true }) * factor;
+    };
+
+    const metaCache = new Map<Student, { stats: ReturnType<typeof calculateStudentStats>; tuition: ReturnType<typeof analyzeStudentTuition> }>();
+    const getMeta = (s: Student) => {
+      let cached = metaCache.get(s);
+      if (!cached) {
+        cached = { stats: calculateStudentStats(s), tuition: analyzeStudentTuition(s) };
+        metaCache.set(s, cached);
+      }
+      return cached;
+    };
+
+    return [...list].sort((a, b) => {
+      let cmp = 0;
+      switch (listSort.key) {
+        case 'name':
+          cmp = compareNames(a, b) * factor;
+          break;
+        case 'group': {
+          const gradeA = String(a['KHỐI'] || '').trim();
+          const gradeB = String(b['KHỐI'] || '').trim();
+          const numA = parseInt(gradeA);
+          const numB = parseInt(gradeB);
+          if (!isNaN(numA) && !isNaN(numB)) cmp = (numA - numB) * factor;
+          else if (!isNaN(numA)) cmp = -1 * factor;
+          else if (!isNaN(numB)) cmp = 1 * factor;
+          else if (gradeA !== gradeB) {
+            if (gradeA === 'Đã thôi học') cmp = 1 * factor;
+            else if (gradeB === 'Đã thôi học') cmp = -1 * factor;
+            else cmp = gradeA.localeCompare(gradeB, 'vi') * factor;
+          }
+          if (cmp === 0) {
+            cmp = String(a['TÊN LỚP'] || '').localeCompare(String(b['TÊN LỚP'] || ''), 'vi', { numeric: true }) * factor;
+          }
+          break;
+        }
+        case 'phone': {
+          const pA = String(a['SỐ ĐIỆN THOẠI 1'] || a['SỐ ĐIỆN THOẠI 2'] || '').trim();
+          const pB = String(b['SỐ ĐIỆN THOẠI 1'] || b['SỐ ĐIỆN THOẠI 2'] || '').trim();
+          cmp = compareNullableStr(pA, pB);
+          break;
+        }
+        case 'startDate':
+          cmp = compareNullableStr(cleanDateStr(a['NGÀY BẮT ĐẦU']), cleanDateStr(b['NGÀY BẮT ĐẦU']));
+          break;
+        case 'endDate':
+          cmp = compareNullableStr(getMeta(a).stats.endDate, getMeta(b).stats.endDate);
+          break;
+        case 'expected':
+          cmp = (getMeta(a).stats.expected - getMeta(b).stats.expected) * factor;
+          break;
+        case 'attended':
+          cmp = (getMeta(a).stats.attended - getMeta(b).stats.attended) * factor;
+          break;
+        case 'absent':
+          cmp = (getMeta(a).stats.vắng - getMeta(b).stats.vắng) * factor;
+          break;
+        case 'tuition': {
+          const tA = getMeta(a).tuition;
+          const tB = getMeta(b).tuition;
+          if (tA.unpaidCount !== tB.unpaidCount) cmp = (tA.unpaidCount - tB.unpaidCount) * factor;
+          else cmp = (tB.allTags.length - tA.allTags.length) * factor;
+          break;
+        }
+      }
+      return cmp !== 0 ? cmp : compareNames(a, b);
+    });
+  }, [sortedStudents, listFilterGrade, listSearchTerm, listSort]);
 
   const filteredForUpdate = useMemo(() => {
     return sortedStudents.filter(s => {
@@ -646,7 +760,7 @@ const App: React.FC = () => {
         </nav>
       </header>
 
-      <main className="flex-grow container mx-auto px-4 py-8">
+      <main className="flex-grow container mx-auto px-3 sm:px-4 py-4 sm:py-6 md:py-8">
         {/* Loading overlay khi chưa có dữ liệu ban đầu */}
         {loading && (
           <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-md z-[100] flex items-center justify-center p-4">
@@ -673,220 +787,510 @@ const App: React.FC = () => {
         )}
 
         {activeTab === 'list' && (
-          <div className="bg-white rounded-2xl shadow-xl border border-blue-50 overflow-hidden">
-            <div className="p-5 sm:p-6 bg-blue-50 border-b border-blue-100 space-y-4">
-              <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
-                <div>
-                  <h2 className="text-xl font-black text-blue-900 uppercase tracking-tight flex items-center gap-2.5">
-                    <span className="w-2.5 h-6 bg-blue-700 rounded-full inline-block"></span>
-                    Danh sách học sinh
+          <div className="bg-white rounded-2xl shadow-lg sm:shadow-xl border border-blue-100/80 overflow-hidden">
+            {/* HEADER & BỘ LỌC */}
+            <div className="p-4 sm:p-5 md:p-6 bg-gradient-to-b from-blue-50/90 to-slate-50/70 border-b border-blue-100 space-y-3.5 sm:space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <h2 className="text-lg sm:text-xl font-black text-blue-900 uppercase tracking-tight flex items-center gap-2.5">
+                    <span className="w-2 h-6 sm:w-2.5 sm:h-7 bg-blue-700 rounded-full inline-block shrink-0"></span>
+                    <span>Danh sách học sinh</span>
                   </h2>
-                  <p className="text-xs text-blue-700 font-bold mt-1">
-                    Đang hiển thị <span className="text-blue-900 font-black">{filteredStudents.length}</span> / {students.length} học sinh
+                  <p className="text-xs text-blue-700 font-semibold mt-1 ml-[18px] sm:ml-5 flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <span>
+                      Hiển thị <strong className="text-blue-950 font-black">{filteredStudents.length}</strong> / {students.length} HS
+                    </span>
                     {listSearchTerm && (
-                      <span className="ml-2 inline-flex items-center gap-1 text-amber-800 bg-amber-100/80 px-2 py-0.5 rounded-md font-semibold text-[11px]">
-                        Khớp với: "{listSearchTerm}"
+                      <span className="inline-flex items-center gap-1 text-amber-800 bg-amber-100/90 px-2 py-0.5 rounded-md font-bold text-[10px]">
+                        Tìm: &ldquo;{listSearchTerm}&rdquo;
                       </span>
                     )}
                   </p>
                 </div>
 
-                <div className="flex items-center gap-2 self-end md:self-auto">
-                  <div className="bg-white border border-blue-200 px-3.5 py-1.5 rounded-xl shadow-xs text-center min-w-[70px]">
-                    <span className="text-[9px] block text-blue-500 font-black uppercase">Tổng HS</span>
-                    <span className="text-base font-black text-blue-900 leading-none">{students.length}</span>
-                  </div>
-                  {listFilterGrade && (
-                    <div className="bg-blue-700 px-3.5 py-1.5 rounded-xl shadow-sm text-center border-b-2 border-blue-900 min-w-[80px]">
-                      <span className="text-[9px] block text-blue-200 font-black uppercase">{String(listFilterGrade).startsWith('Nhóm') ? listFilterGrade : `Nhóm ${listFilterGrade}`}</span>
-                      <span className="text-base font-black text-white leading-none">{gradeCounts[listFilterGrade] || 0}</span>
+                {/* Thống kê gọn + nút thêm nhanh */}
+                <div className="flex items-center gap-2 w-full sm:w-auto justify-between sm:justify-end">
+                  <div className="flex items-center gap-1.5">
+                    <div className="bg-white border border-blue-200 px-3 py-1.5 rounded-xl shadow-2xs text-center min-w-[66px]">
+                      <span className="text-[9px] block text-blue-500 font-black uppercase leading-none">Tổng</span>
+                      <span className="text-sm sm:text-base font-black text-blue-900 leading-tight">{students.length}</span>
                     </div>
-                  )}
+                    {listFilterGrade && (
+                      <div className="bg-blue-700 px-3 py-1.5 rounded-xl shadow-xs text-center min-w-[66px]">
+                        <span className="text-[9px] block text-blue-200 font-black uppercase leading-none max-w-[90px] truncate">
+                          {String(listFilterGrade).startsWith('Nhóm') ? listFilterGrade : `Nhóm ${listFilterGrade}`}
+                        </span>
+                        <span className="text-sm sm:text-base font-black text-white leading-tight">{gradeCounts[listFilterGrade] || 0}</span>
+                      </div>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('add')}
+                    className="min-h-[40px] px-3.5 py-2 bg-blue-700 hover:bg-blue-800 active:scale-95 text-white rounded-xl text-xs font-black uppercase flex items-center gap-1.5 shadow-sm transition-all cursor-pointer whitespace-nowrap touch-manipulation"
+                  >
+                    <UserPlus className="h-4 w-4 shrink-0" />
+                    <span>Thêm HS</span>
+                  </button>
                 </div>
               </div>
 
               {/* Thanh tìm kiếm & bộ lọc nhóm */}
-              <div className="flex flex-col lg:flex-row gap-3 items-stretch lg:items-center justify-between pt-1">
-                {/* Ô TÌM KIẾM HỌC SINH (KHÔNG PHÂN BIỆT HOA/THƯỜNG, DẤU TIẾNG VIỆT) */}
-                <div className="relative flex-grow max-w-xl">
+              <div className="space-y-2.5">
+                <div className="relative w-full lg:max-w-lg">
                   <span className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-blue-600">
                     <Search className="h-4 w-4" />
                   </span>
                   <input 
                     type="text"
-                    placeholder="Tìm theo tên học sinh, SĐT, nhóm, lớp (gõ có dấu hoặc không dấu)..."
+                    placeholder="Tìm tên, SĐT, nhóm, lớp (không cần dấu)..."
                     value={listSearchTerm}
                     onChange={(e) => setListSearchTerm(e.target.value)}
-                    className="w-full pl-10 pr-9 py-2.5 bg-white border-2 border-blue-200/90 hover:border-blue-400 focus:border-blue-600 rounded-xl focus:ring-2 focus:ring-blue-500/20 outline-none text-xs sm:text-sm font-bold text-gray-800 shadow-xs placeholder:text-gray-400 placeholder:font-normal transition-all"
+                    className="w-full min-h-[44px] pl-10 pr-10 py-2.5 bg-white border border-blue-200 hover:border-blue-400 focus:border-blue-600 rounded-xl focus:ring-2 focus:ring-blue-500/20 outline-none text-xs sm:text-sm font-bold text-gray-800 shadow-2xs placeholder:text-gray-400 placeholder:font-normal transition-all"
                   />
                   {listSearchTerm && (
                     <button
                       type="button"
                       onClick={() => setListSearchTerm('')}
-                      className="absolute inset-y-0 right-0 pr-3 flex items-center text-gray-400 hover:text-gray-700 cursor-pointer"
-                      title="Xoá từ khoá tìm kiếm"
+                      className="absolute inset-y-0 right-0 w-10 flex items-center justify-center text-gray-400 hover:text-gray-700 cursor-pointer touch-manipulation"
+                      title="Xóa từ khóa tìm kiếm"
                     >
                       <X className="h-4 w-4" />
                     </button>
                   )}
                 </div>
 
-                {/* Danh sách nút chọn nhóm */}
-                <div className="flex flex-wrap items-center gap-1.5">
+                {/* Danh sách nút chọn nhóm: vuốt ngang mượt trên mobile, tự xuống dòng gọn trên desktop */}
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1 md:flex-wrap md:overflow-visible -mx-0.5 px-0.5 scrollbar-thin">
                   <button 
+                    type="button"
                     onClick={() => setListFilterGrade('')}
-                    className={`px-3 py-2 rounded-xl text-[10px] font-black uppercase transition-all shadow-xs cursor-pointer ${listFilterGrade === '' ? 'bg-blue-700 text-white shadow-sm' : 'bg-white text-blue-700 hover:bg-blue-100 border border-blue-200/60'}`}
+                    className={`min-h-[38px] px-3 py-1.5 rounded-xl text-[11px] font-black transition-all cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1.5 touch-manipulation ${
+                      listFilterGrade === ''
+                        ? 'bg-blue-700 text-white shadow-sm'
+                        : 'bg-white text-blue-800 hover:bg-blue-100/70 border border-blue-200/80'
+                    }`}
                   >
-                    Tất cả
+                    <span>Tất cả</span>
+                    <span className={`text-[10px] px-1.5 py-0.5 rounded-md leading-none ${
+                      listFilterGrade === '' ? 'bg-blue-900 text-blue-100' : 'bg-blue-50 text-blue-700'
+                    }`}>
+                      {students.length}
+                    </span>
                   </button>
-                  {activeGrades.map((grade) => (
-                    <button 
-                      key={grade}
-                      onClick={() => setListFilterGrade(grade)}
-                      className={`px-3 py-2 rounded-xl text-[10px] font-black uppercase transition-all shadow-xs cursor-pointer ${listFilterGrade === grade ? 'bg-blue-700 text-white shadow-sm' : 'bg-white text-blue-700 hover:bg-blue-100 border border-blue-200/60'}`}
-                    >
-                      {String(grade).startsWith('Nhóm') ? grade : `Nhóm ${grade}`}
-                    </button>
-                  ))}
+                  {activeGrades.map((grade) => {
+                    const isActive = listFilterGrade === grade;
+                    const count = gradeCounts[grade] || 0;
+                    return (
+                      <button 
+                        type="button"
+                        key={grade}
+                        onClick={() => setListFilterGrade(grade)}
+                        className={`min-h-[38px] px-3 py-1.5 rounded-xl text-[11px] font-black transition-all cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1.5 touch-manipulation ${
+                          isActive
+                            ? 'bg-blue-700 text-white shadow-sm'
+                            : 'bg-white text-blue-800 hover:bg-blue-100/70 border border-blue-200/80'
+                        }`}
+                      >
+                        <span>{String(grade).startsWith('Nhóm') ? grade : `Nhóm ${grade}`}</span>
+                        <span className={`text-[10px] px-1.5 py-0.5 rounded-md leading-none ${
+                          isActive ? 'bg-blue-900 text-blue-100' : 'bg-blue-50 text-blue-700'
+                        }`}>
+                          {count}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             </div>
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-left">
-                <thead className="bg-gray-50 text-gray-500 text-[10px] md:text-xs uppercase font-black">
-                  <tr>
-                    <th className="px-6 py-4">HỌ TÊN HS</th>
-                    <th className="px-6 py-4">NHÓM/LỚP</th>
-                    <th className="px-6 py-4">SĐT</th>
-                    <th className="px-6 py-4">NGÀY BĐ</th>
-                    <th className="px-6 py-4 text-center">NGÀY KT</th>
-                    <th className="px-6 py-4 text-center">DỰ KIẾN</th>
-                    <th className="px-6 py-4 text-center">ĐÃ DẠY</th>
-                    <th className="px-6 py-4 text-center">VẮNG</th>
-                    <th className="px-6 py-4 text-right">HỌC PHÍ</th>
-                    <th className="px-6 py-4 text-center">HÀNH ĐỘNG</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100 text-sm">
+            {/* EMPTY STATE CHUNG CHO CẢ MOBILE & DESKTOP */}
+            {filteredStudents.length === 0 && !loading ? (
+              <div className="px-5 py-14 sm:py-20 text-center">
+                <div className="flex flex-col items-center justify-center max-w-md mx-auto space-y-3">
+                  <div className="w-14 h-14 bg-blue-50 text-blue-600 rounded-2xl flex items-center justify-center border border-blue-100">
+                    <Search className="w-7 h-7" />
+                  </div>
+                  <p className="text-sm sm:text-base font-black text-gray-800 uppercase">
+                    {listSearchTerm 
+                      ? `Không tìm thấy học sinh nào khớp với "${listSearchTerm}"` 
+                      : (listFilterGrade ? `Không có học sinh trong ${String(listFilterGrade).startsWith('Nhóm') ? listFilterGrade : `Nhóm ${listFilterGrade}`}` : 'Chưa có dữ liệu học sinh')}
+                  </p>
+                  <p className="text-xs text-gray-500 max-w-sm">
+                    {listSearchTerm 
+                      ? 'Tìm kiếm không phân biệt chữ hoa/thường và dấu tiếng Việt. Ví dụ: gõ "hiep" để tìm "Hiệp".' 
+                      : 'Vui lòng chọn nhóm khác hoặc kiểm tra lại kết nối dữ liệu.'}
+                  </p>
+                  {(listSearchTerm || listFilterGrade) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setListSearchTerm('');
+                        setListFilterGrade('');
+                      }}
+                      className="mt-1 min-h-[42px] px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl shadow-xs transition-all active:scale-95 cursor-pointer touch-manipulation"
+                    >
+                      Xóa bộ lọc tìm kiếm
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <>
+                {/* Thanh chọn sắp xếp gọn trên Mobile & Tablet (< lg) */}
+                <div className="lg:hidden px-3 pt-3 pb-1 bg-slate-50/60 flex items-center gap-2">
+                  <div className="flex-1 flex items-center gap-2 bg-white border border-gray-200 rounded-xl px-3 min-h-[38px]">
+                    <ArrowUpDown className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                    <select
+                      value={listSort.key}
+                      onChange={(e) => {
+                        const val = e.target.value as ListSortKey;
+                        if (val === 'default') setListSort({ key: 'default', dir: 'asc' });
+                        else {
+                          const defaultDir: 'asc' | 'desc' =
+                            val === 'expected' || val === 'attended' || val === 'absent' || val === 'tuition' ? 'desc' : 'asc';
+                          setListSort({ key: val, dir: defaultDir });
+                        }
+                      }}
+                      className="flex-1 bg-transparent text-xs font-bold text-gray-700 outline-none cursor-pointer"
+                    >
+                      <option value="default">Sắp xếp: Mặc định (Nhóm, Tên)</option>
+                      <option value="name">Họ tên HS (theo Tên)</option>
+                      <option value="group">Nhóm / Lớp</option>
+                      <option value="phone">Số điện thoại</option>
+                      <option value="startDate">Ngày bắt đầu</option>
+                      <option value="endDate">Ngày kết thúc</option>
+                      <option value="expected">Số buổi dự kiến</option>
+                      <option value="attended">Số buổi đã dạy</option>
+                      <option value="absent">Số buổi vắng</option>
+                      <option value="tuition">Tình trạng nợ học phí</option>
+                    </select>
+                  </div>
+                  {listSort.key !== 'default' && (
+                    <button
+                      type="button"
+                      onClick={() => setListSort(prev => ({ ...prev, dir: prev.dir === 'asc' ? 'desc' : 'asc' }))}
+                      className="min-h-[38px] px-3 bg-blue-50 text-blue-700 border border-blue-200 rounded-xl text-xs font-black flex items-center gap-1 cursor-pointer shrink-0"
+                    >
+                      {listSort.dir === 'asc' ? <ArrowUp className="w-3.5 h-3.5" /> : <ArrowDown className="w-3.5 h-3.5" />}
+                      <span>{listSort.dir === 'asc' ? 'Tăng' : 'Giảm'}</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* GIAO DIỆN THẺ GỌN DỄ THAO TÁC TRÊN MOBILE & TABLET (< lg) */}
+                <div className="lg:hidden p-3 sm:p-4 grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50/60">
                   {filteredStudents.map((student, idx) => {
                     const stats = calculateStudentStats(student);
+                    const tuition = analyzeStudentTuition(student);
+                    const nonSessionTags = tuition.allTags.filter(t => !isSessionFeeTag(t));
+                    const compactSessions = formatSessionTagsCompact(tuition.sessionTags);
+                    const phone = String(student['SỐ ĐIỆN THOẠI 1'] || student['SỐ ĐIỆN THOẠI 2'] || '').trim();
+                    const groupLabel = String(student['KHỐI']).startsWith('Nhóm') ? student['KHỐI'] : `Nhóm ${student['KHỐI']}`;
+
                     return (
-                      <tr key={idx} className="hover:bg-blue-50/40 transition-colors group">
-                        <td 
-                          className="px-6 py-5 font-bold text-gray-800 group-hover:text-blue-700 transition-colors cursor-pointer hover:bg-blue-50 rounded-lg"
-                          onClick={() => setSelectedStudentForReport(student)}
-                        >
-                          <div className="flex items-center gap-2">
-                             <span>{student['HỌ TÊN HS']}</span>
-                             <ExternalLink className="h-3 w-3 opacity-0 group-hover:opacity-100 transition-opacity" />
-                          </div>
-                        </td>
-                        <td className="px-6 py-5">
-                          <span className={`px-2 py-1 rounded-lg text-[10px] font-black mr-2 uppercase border ${getGradeColor(student['KHỐI'])}`}>
-                            {String(student['KHỐI']).startsWith('Nhóm') ? student['KHỐI'] : `Nhóm ${student['KHỐI']}`}
-                          </span>
-                          <span className="font-medium text-gray-600">{student['TÊN LỚP']}</span>
-                        </td>
-                        <td className="px-6 py-5">
-                          <a 
-                            href={`tel:${student['SỐ ĐIỆN THOẠI 1']}`} 
-                            className="block text-xs font-bold text-blue-700 hover:underline hover:text-blue-800 transition-all"
+                      <div
+                        key={student.rowIndex || idx}
+                        className="bg-white rounded-2xl border border-gray-200/90 shadow-xs p-3.5 flex flex-col gap-3"
+                      >
+                        {/* Tên & Nhóm */}
+                        <div className="flex items-start justify-between gap-2">
+                          <div
+                            className="min-w-0 flex-1 cursor-pointer"
+                            onClick={() => setSelectedStudentForReport(student)}
                           >
-                            {student['SỐ ĐIỆN THOẠI 1']}
-                          </a>
-                        </td>
-                        <td className="px-6 py-5 text-xs font-mono font-bold text-gray-500">{formatDateVN(student['NGÀY BẮT ĐẦU'])}</td>
-                        <td className="px-6 py-5 text-xs font-mono font-bold text-gray-400 text-center">{formatDateVN(stats.endDate)}</td>
-                        <td className="px-6 py-5 text-center">
-                          <span className="text-blue-900 font-black text-xs">{stats.expected}</span>
-                        </td>
-                        <td className="px-6 py-5 text-center">
-                          <span className="text-emerald-600 font-black text-xs">{stats.attended}</span>
-                        </td>
-                        <td className="px-6 py-5 text-center">
-                          <span className="text-red-500 font-black text-xs">{stats.vắng}</span>
-                        </td>
-                        <td className="px-6 py-5 text-right">
-                          <div className="flex flex-col items-end gap-1">
-                            <div className="flex flex-wrap gap-1 justify-end">
-                              {(student['ĐÓNG HỌC PHÍ'] || '').split(' ').filter(f => f).map(f => (
-                                <span key={f} className="text-[9px] bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full border border-emerald-200 font-black uppercase tracking-tighter">{f}</span>
-                              ))}
+                            <h3 className="text-[15px] font-black text-blue-950 leading-snug break-words">
+                              {student['HỌ TÊN HS']}
+                            </h3>
+                            <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                              <span className={`px-2 py-0.5 rounded-lg text-[10px] font-black uppercase border ${getGradeColor(student['KHỐI'])}`}>
+                                {groupLabel}
+                              </span>
+                              {student['TÊN LỚP'] && (
+                                <span className="text-[11px] font-semibold text-gray-500">
+                                  Lớp {student['TÊN LỚP']}
+                                </span>
+                              )}
                             </div>
-                            {(() => {
-                              const fees = (student['ĐÓNG HỌC PHÍ'] || '').split(' ').filter(f => f);
-                              const required = getRequiredMonths(student['NGÀY BẮT ĐẦU'], stats.endDate);
-                              const unpaid = required.filter(m => !fees.includes(m));
-                              
-                              if (unpaid.length > 0) {
-                                return (
-                                  <div className="flex flex-wrap gap-1 justify-end mt-1">
-                                    {unpaid.map(m => (
-                                      <span key={m} className="text-[9px] bg-red-50 text-red-700 px-2 py-0.5 rounded-full border border-red-100 font-black uppercase tracking-tighter shadow-sm">Nợ {m}</span>
-                                    ))}
-                                  </div>
-                                );
-                              } else if (stats.isFinished) {
-                                return (
-                                  <span className="text-[9px] bg-blue-50 text-blue-800 px-2 py-0.5 rounded-full border border-blue-200 font-black uppercase tracking-tighter mt-1 shadow-sm">Đã kết thúc</span>
-                                );
-                              }
-                              return null;
-                            })()}
                           </div>
-                        </td>
-                        <td className="px-6 py-5 text-center">
-                          <button 
+                          {(student['NGÀY BẮT ĐẦU'] || stats.endDate) && (
+                            <span className="text-[10px] font-mono font-bold text-gray-400 bg-slate-50 border border-gray-100 px-2 py-1 rounded-lg shrink-0 text-right leading-tight">
+                              {formatDateVN(student['NGÀY BẮT ĐẦU']) || '---'}
+                              {stats.endDate ? (
+                                <span className="block text-[9px] text-gray-400">→ {formatDateVN(stats.endDate)}</span>
+                              ) : null}
+                            </span>
+                          )}
+                        </div>
+
+                        {/* Chỉ số buổi học */}
+                        <div className="grid grid-cols-3 gap-1.5 bg-slate-50 rounded-xl p-2 border border-gray-100 text-center">
+                          <div>
+                            <span className="text-[9px] font-black text-gray-400 uppercase block leading-none">Dự kiến</span>
+                            <span className="text-sm font-black text-blue-900 mt-1 block leading-none">{stats.expected}</span>
+                          </div>
+                          <div className="border-x border-gray-200/80">
+                            <span className="text-[9px] font-black text-gray-400 uppercase block leading-none">Đã dạy</span>
+                            <span className="text-sm font-black text-emerald-600 mt-1 block leading-none">{stats.attended}</span>
+                          </div>
+                          <div>
+                            <span className="text-[9px] font-black text-gray-400 uppercase block leading-none">Vắng</span>
+                            <span className="text-sm font-black text-red-500 mt-1 block leading-none">{stats.vắng}</span>
+                          </div>
+                        </div>
+
+                        {/* Thẻ học phí */}
+                        {(nonSessionTags.length > 0 || compactSessions.length > 0 || tuition.unpaidItems.length > 0 || stats.isFinished) && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {nonSessionTags.map(f => (
+                              <span
+                                key={f}
+                                className={`text-[10px] px-2 py-0.5 rounded-md border font-black uppercase ${
+                                  isSemesterFeeTag(f)
+                                    ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                                    : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                }`}
+                              >
+                                {f}
+                              </span>
+                            ))}
+                            {compactSessions.map((rangeLabel, rIdx) => (
+                              <span
+                                key={`mb-${rIdx}`}
+                                title={tuition.sessionTags.join(' ')}
+                                className="text-[10px] bg-amber-50 text-amber-800 px-2 py-0.5 rounded-md border border-amber-200 font-black"
+                              >
+                                {rangeLabel} ({tuition.paidSessionsCount}/{tuition.studiedCount})
+                              </span>
+                            ))}
+                            {tuition.unpaidItems.length > 0 ? (
+                              tuition.primaryMode === 'session' && tuition.unpaidItems.length > 4 ? (
+                                <span className="text-[10px] bg-red-50 text-red-700 px-2 py-0.5 rounded-md border border-red-200 font-black">
+                                  Thiếu {tuition.unpaidLabels}
+                                </span>
+                              ) : (
+                                tuition.unpaidItems.map(m => (
+                                  <span key={m} className="text-[10px] bg-red-50 text-red-700 px-2 py-0.5 rounded-md border border-red-200 font-black uppercase">
+                                    Nợ {m}
+                                  </span>
+                                ))
+                              )
+                            ) : stats.isFinished ? (
+                              <span className="text-[10px] bg-blue-50 text-blue-800 px-2 py-0.5 rounded-md border border-blue-200 font-black uppercase">
+                                Đã kết thúc
+                              </span>
+                            ) : null}
+                          </div>
+                        )}
+
+                        {/* Hàng nút thao tác dễ chạm */}
+                        <div className={`grid ${phone ? 'grid-cols-3' : 'grid-cols-2'} gap-2 pt-1 border-t border-gray-100 mt-auto`}>
+                          {phone && (
+                            <a
+                              href={`tel:${phone}`}
+                              className="min-h-[40px] px-2 py-2 bg-emerald-50 hover:bg-emerald-100 active:scale-95 text-emerald-700 border border-emerald-200 rounded-xl text-[11px] font-black flex items-center justify-center gap-1 transition-all touch-manipulation"
+                            >
+                              <Phone className="h-3.5 w-3.5 shrink-0" />
+                              <span>Gọi PH</span>
+                            </a>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setSelectedStudentForReport(student)}
+                            className="min-h-[40px] px-2 py-2 bg-slate-100 hover:bg-slate-200 active:scale-95 text-slate-700 border border-slate-200 rounded-xl text-[11px] font-black flex items-center justify-center gap-1 transition-all cursor-pointer touch-manipulation"
+                          >
+                            <FileText className="h-3.5 w-3.5 shrink-0" />
+                            <span>Báo cáo</span>
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => { 
                               setTempSelection(student['HỌ TÊN HS']);
                               setSelectedForEdit(student); 
                               setActiveTab('update'); 
                             }}
-                            className="bg-blue-600 text-white hover:bg-blue-700 px-5 py-2 rounded-xl text-xs font-black transition-all shadow-md active:scale-95"
+                            className="min-h-[40px] px-2 py-2 bg-blue-600 hover:bg-blue-700 active:scale-95 text-white rounded-xl text-[11px] font-black flex items-center justify-center gap-1 shadow-xs transition-all cursor-pointer touch-manipulation"
                           >
-                            SỬA
+                            <Pencil className="h-3.5 w-3.5 shrink-0" />
+                            <span>SỬA</span>
                           </button>
-                        </td>
-                      </tr>
+                        </div>
+                      </div>
                     );
                   })}
-                  {filteredStudents.length === 0 && !loading && (
-                    <tr>
-                      <td colSpan={10} className="px-6 py-20 text-center">
-                        <div className="flex flex-col items-center justify-center max-w-md mx-auto space-y-3">
-                          <div className="w-14 h-14 bg-blue-100 text-blue-600 rounded-2xl flex items-center justify-center shadow-inner">
-                            <Search className="w-7 h-7" />
-                          </div>
-                          <p className="text-base font-black text-gray-800 uppercase">
-                            {listSearchTerm 
-                              ? `Không tìm thấy học sinh nào khớp với "${listSearchTerm}"` 
-                              : (listFilterGrade ? `Không có học sinh trong ${String(listFilterGrade).startsWith('Nhóm') ? listFilterGrade : `Nhóm ${listFilterGrade}`}` : 'Chưa có dữ liệu học sinh')}
-                          </p>
-                          <p className="text-xs text-gray-500 max-w-sm">
-                            {listSearchTerm 
-                              ? 'Hệ thống tìm kiếm không phân biệt chữ hoa/thường và không phân biệt dấu tiếng Việt. Bạn có thể gõ "hiep" để tìm "Hiệp".' 
-                              : 'Vui lòng chọn nhóm khác hoặc kiểm tra lại kết nối dữ liệu.'}
-                          </p>
-                          {(listSearchTerm || listFilterGrade) && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setListSearchTerm('');
-                                setListFilterGrade('');
-                              }}
-                              className="mt-1 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl shadow-xs transition-all active:scale-95 cursor-pointer"
+                </div>
+
+                {/* BẢNG GỌN GÀNG TRÊN MÁY TÍNH (>= lg) */}
+                <div className="hidden lg:block overflow-x-auto">
+                  <table className="w-full text-left">
+                    <thead className="bg-slate-50 text-gray-500 text-[11px] uppercase font-black border-b border-gray-200/80 select-none">
+                      <tr>
+                        {([
+                          { key: 'name', label: 'Họ tên HS', align: 'left', cls: 'px-4 py-3.5' },
+                          { key: 'group', label: 'Nhóm / Lớp', align: 'left', cls: 'px-3 py-3.5' },
+                          { key: 'phone', label: 'SĐT', align: 'left', cls: 'px-3 py-3.5' },
+                          { key: 'startDate', label: 'Ngày BĐ', align: 'center', cls: 'px-3 py-3.5' },
+                          { key: 'endDate', label: 'Ngày KT', align: 'center', cls: 'px-3 py-3.5' },
+                          { key: 'expected', label: 'Dự kiến', align: 'center', cls: 'px-2.5 py-3.5' },
+                          { key: 'attended', label: 'Đã dạy', align: 'center', cls: 'px-2.5 py-3.5' },
+                          { key: 'absent', label: 'Vắng', align: 'center', cls: 'px-2.5 py-3.5' },
+                          { key: 'tuition', label: 'Học phí', align: 'right', cls: 'px-3 py-3.5' }
+                        ] as const).map(col => {
+                          const isActive = listSort.key === col.key;
+                          const justify = col.align === 'center' ? 'justify-center' : col.align === 'right' ? 'justify-end' : 'justify-start';
+                          return (
+                            <th
+                              key={col.key}
+                              onClick={() => handleListSort(col.key)}
+                              title={`Bấm để sắp xếp theo ${col.label}`}
+                              className={`${col.cls} cursor-pointer group/th transition-colors whitespace-nowrap hover:bg-blue-50/70 hover:text-blue-700 ${
+                                isActive ? 'bg-blue-50/80 text-blue-700' : ''
+                              }`}
                             >
-                              Xoá bộ lọc tìm kiếm
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
+                              <div className={`flex items-center gap-1 ${justify}`}>
+                                <span>{col.label}</span>
+                                {isActive ? (
+                                  listSort.dir === 'asc' ? (
+                                    <ArrowUp className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                                  ) : (
+                                    <ArrowDown className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                                  )
+                                ) : (
+                                  <ArrowUpDown className="w-3 h-3 opacity-35 group-hover/th:opacity-80 shrink-0" />
+                                )}
+                              </div>
+                            </th>
+                          );
+                        })}
+                        <th className="px-4 py-3.5 text-center whitespace-nowrap">Hành động</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100 text-sm">
+                      {filteredStudents.map((student, idx) => {
+                        const stats = calculateStudentStats(student);
+                        return (
+                          <tr key={student.rowIndex || idx} className="hover:bg-blue-50/50 transition-colors group">
+                            <td 
+                              className="px-4 py-3.5 font-bold text-gray-800 group-hover:text-blue-700 transition-colors cursor-pointer"
+                              onClick={() => setSelectedStudentForReport(student)}
+                              title="Bấm để xem báo cáo học tập"
+                            >
+                              <div className="flex items-center gap-1.5">
+                                <span>{student['HỌ TÊN HS']}</span>
+                                <ExternalLink className="h-3 w-3 opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
+                              </div>
+                            </td>
+                            <td className="px-3 py-3.5 whitespace-nowrap">
+                              <span className={`px-2 py-0.5 rounded-lg text-[10px] font-black mr-1.5 uppercase border ${getGradeColor(student['KHỐI'])}`}>
+                                {String(student['KHỐI']).startsWith('Nhóm') ? student['KHỐI'] : `Nhóm ${student['KHỐI']}`}
+                              </span>
+                              <span className="text-xs font-medium text-gray-600">{student['TÊN LỚP']}</span>
+                            </td>
+                            <td className="px-3 py-3.5 whitespace-nowrap">
+                              <a 
+                                href={`tel:${student['SỐ ĐIỆN THOẠI 1']}`} 
+                                className="inline-block text-xs font-bold text-blue-700 hover:underline hover:text-blue-800 transition-all"
+                              >
+                                {student['SỐ ĐIỆN THOẠI 1']}
+                              </a>
+                            </td>
+                            <td className="px-3 py-3.5 text-xs font-mono font-bold text-gray-500 text-center whitespace-nowrap">{formatDateVN(student['NGÀY BẮT ĐẦU'])}</td>
+                            <td className="px-3 py-3.5 text-xs font-mono font-bold text-gray-400 text-center whitespace-nowrap">{formatDateVN(stats.endDate)}</td>
+                            <td className="px-2.5 py-3.5 text-center">
+                              <span className="text-blue-900 font-black text-xs">{stats.expected}</span>
+                            </td>
+                            <td className="px-2.5 py-3.5 text-center">
+                              <span className="text-emerald-600 font-black text-xs">{stats.attended}</span>
+                            </td>
+                            <td className="px-2.5 py-3.5 text-center">
+                              <span className="text-red-500 font-black text-xs">{stats.vắng}</span>
+                            </td>
+                            <td className="px-3 py-3.5 text-right">
+                              {(() => {
+                                const tuition = analyzeStudentTuition(student);
+                                const nonSessionTags = tuition.allTags.filter(t => !isSessionFeeTag(t));
+                                const compactSessions = formatSessionTagsCompact(tuition.sessionTags);
+
+                                return (
+                                  <div className="flex flex-col items-end gap-1">
+                                    <div className="flex flex-wrap gap-1 justify-end">
+                                      {nonSessionTags.map(f => (
+                                        <span
+                                          key={f}
+                                          className={`text-[9px] px-2 py-0.5 rounded-md border font-black uppercase tracking-tight ${
+                                            isSemesterFeeTag(f)
+                                              ? 'bg-indigo-100 text-indigo-800 border-indigo-200'
+                                              : 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                                          }`}
+                                        >
+                                          {f}
+                                        </span>
+                                      ))}
+                                      {compactSessions.map((rangeLabel, rIdx) => (
+                                        <span
+                                          key={`b-${rIdx}`}
+                                          title={tuition.sessionTags.join(' ')}
+                                          className="text-[9px] bg-amber-100 text-amber-800 px-2 py-0.5 rounded-md border border-amber-200 font-black tracking-tight"
+                                        >
+                                          {rangeLabel} ({tuition.paidSessionsCount}/{tuition.studiedCount} buổi)
+                                        </span>
+                                      ))}
+                                    </div>
+                                    {tuition.unpaidItems.length > 0 ? (
+                                      <div className="flex flex-wrap gap-1 justify-end">
+                                        {tuition.primaryMode === 'session' && tuition.unpaidItems.length > 4 ? (
+                                          <span className="text-[9px] bg-red-50 text-red-700 px-2 py-0.5 rounded-md border border-red-200 font-black tracking-tight">
+                                            Thiếu {tuition.unpaidLabels}
+                                          </span>
+                                        ) : (
+                                          tuition.unpaidItems.map(m => (
+                                            <span key={m} className="text-[9px] bg-red-50 text-red-700 px-2 py-0.5 rounded-md border border-red-200 font-black uppercase tracking-tight">
+                                              Nợ {m}
+                                            </span>
+                                          ))
+                                        )}
+                                      </div>
+                                    ) : stats.isFinished ? (
+                                      <span className="text-[9px] bg-blue-50 text-blue-800 px-2 py-0.5 rounded-md border border-blue-200 font-black uppercase tracking-tight">Đã kết thúc</span>
+                                    ) : null}
+                                  </div>
+                                );
+                              })()}
+                            </td>
+                            <td className="px-4 py-3.5 text-center whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedStudentForReport(student)}
+                                  title="Xem báo cáo học sinh"
+                                  className="p-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl transition-all cursor-pointer"
+                                >
+                                  <FileText className="h-3.5 w-3.5" />
+                                </button>
+                                <button 
+                                  type="button"
+                                  onClick={() => { 
+                                    setTempSelection(student['HỌ TÊN HS']);
+                                    setSelectedForEdit(student); 
+                                    setActiveTab('update'); 
+                                  }}
+                                  className="bg-blue-600 text-white hover:bg-blue-700 px-3.5 py-2 rounded-xl text-[11px] font-black transition-all shadow-xs active:scale-95 inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Pencil className="h-3 w-3" />
+                                  <span>SỬA</span>
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
           </div>
         )}
 
