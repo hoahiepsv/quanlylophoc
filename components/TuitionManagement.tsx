@@ -85,7 +85,7 @@ const TuitionManagement: React.FC<TuitionManagementProps> = ({ students, onRefre
 
   // Bộ lọc & sắp xếp chung
   const [filterGrade, setFilterGrade] = useState<string>('');
-  const [filterStatus, setFilterStatus] = useState<'all' | 'unpaid' | 'paid'>('all');
+  const [filterStatus, setFilterStatus] = useState<'all' | 'unpaid' | 'debt' | 'paid'>('all');
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [includeDroppedOut, setIncludeDroppedOut] = useState<boolean>(false);
   type TuitionSortKey = 'default' | 'name' | 'group' | 'className' | 'phone' | 'status' | 'history';
@@ -247,6 +247,14 @@ const TuitionManagement: React.FC<TuitionManagementProps> = ({ students, onRefre
     return map;
   }, [gradeFilteredBase, today]);
 
+  const debtCount = useMemo(() => {
+    let count = 0;
+    unpaidHistoryByStudent.forEach(items => {
+      if (items.length > 0) count++;
+    });
+    return count;
+  }, [unpaidHistoryByStudent]);
+
   // Lọc + sắp xếp danh sách học sinh hiển thị trong bảng
   const filteredStudents = useMemo(() => {
     const compareDefault = (a: Student, b: Student) => {
@@ -300,9 +308,13 @@ const TuitionManagement: React.FC<TuitionManagementProps> = ({ students, onRefre
 
     const filtered = gradeFilteredBase.filter(s => {
       if (filterStatus !== 'all') {
-        const { isPaid, isDue } = getStudentModeStatus(s);
-        if (filterStatus === 'paid' && !isPaid) return false;
-        if (filterStatus === 'unpaid' && (isPaid || !isDue)) return false;
+        if (filterStatus === 'debt') {
+          if ((unpaidHistoryByStudent.get(s)?.length || 0) === 0) return false;
+        } else {
+          const { isPaid, isDue } = getStudentModeStatus(s);
+          if (filterStatus === 'paid' && !isPaid) return false;
+          if (filterStatus === 'unpaid' && (isPaid || !isDue)) return false;
+        }
       }
       return matchStudentSearch(s, searchTerm);
     });
@@ -382,7 +394,8 @@ const TuitionManagement: React.FC<TuitionManagementProps> = ({ students, onRefre
     selectedSessionNums,
     selectedSemesters,
     today,
-    sortConfig
+    sortConfig,
+    unpaidHistoryByStudent
   ]);
 
   // KPI tổng quan theo hình thức đang chọn (chỉ tính nợ phí với HS đã đến hạn >= 1 tháng)
@@ -1615,7 +1628,7 @@ const TuitionManagement: React.FC<TuitionManagementProps> = ({ students, onRefre
               </select>
             </div>
 
-            <div className="grid grid-cols-3 bg-slate-100 p-1 rounded-xl sm:rounded-2xl border border-slate-200">
+            <div className="grid grid-cols-2 sm:grid-cols-4 bg-slate-100 p-1 rounded-xl sm:rounded-2xl border border-slate-200">
               <button
                 type="button"
                 onClick={() => setFilterStatus('all')}
@@ -1623,7 +1636,7 @@ const TuitionManagement: React.FC<TuitionManagementProps> = ({ students, onRefre
                   filterStatus === 'all' ? 'bg-white text-blue-900 shadow-xs' : 'text-gray-500 hover:text-gray-900'
                 }`}
               >
-                Tất cả ({filteredStudents.length})
+                Tất cả ({modeStats.total})
               </button>
               <button
                 type="button"
@@ -1633,6 +1646,16 @@ const TuitionManagement: React.FC<TuitionManagementProps> = ({ students, onRefre
                 }`}
               >
                 Chưa đóng
+              </button>
+              <button
+                type="button"
+                onClick={() => setFilterStatus('debt')}
+                className={`min-h-[34px] px-2.5 sm:px-3 rounded-lg sm:rounded-xl text-[11px] sm:text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+                  filterStatus === 'debt' ? 'bg-orange-500 text-white shadow-xs' : 'text-orange-700 hover:bg-orange-50'
+                }`}
+                title="Lọc học sinh còn nợ các tháng/kỳ trước (từ ngày bắt đầu đến hiện tại)"
+              >
+                Nợ phí ({debtCount})
               </button>
               <button
                 type="button"
